@@ -632,6 +632,16 @@ if st.session_state.get("project_creation_dialog_open"):
         .wizard-dot { width:12px;height:12px;border-radius:50%;background:#d6e3da;box-shadow:0 0 0 3px #edf4ef; }
         .wizard-dot.active { background:#0b7044;box-shadow:0 0 0 4px #dceee2; }
         .wizard-dot.done { background:#73a987; }
+
+        /* Anchor the widget itself, not its half-width Streamlit column. */
+        div[class*="st-key-wizard_nav_prev"] { left: 1.15rem !important; right:auto !important; }
+        div[class*="st-key-wizard_nav_next"] { right: 1.15rem !important; left:auto !important; }
+        div[class*="st-key-detail_prev"] { left: 1.15rem !important; right:auto !important; }
+        div[class*="st-key-detail_next"] { right: 1.15rem !important; left:auto !important; }
+        @media (max-width:700px) {
+          div[class*="st-key-wizard_nav_prev"], div[class*="st-key-detail_prev"] { left:.45rem !important; }
+          div[class*="st-key-wizard_nav_next"], div[class*="st-key-detail_next"] { right:.45rem !important; }
+        }
         </style>
         """)
         st.caption(f"Schritt {slide} von 5")
