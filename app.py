@@ -6,17 +6,19 @@ from collections import Counter
 from datetime import datetime
 from base64 import b64encode
 from hashlib import sha256
+from io import BytesIO
 from html import escape
 import json
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import cv2
 import numpy as np
 import streamlit as st
 from PIL import Image, ImageOps, UnidentifiedImageError
-from streamlit_drawable_canvas import st_canvas
+import streamlit_drawable_canvas as drawable_canvas
 
-from classifier import HUGGINGFACE_MODEL_ID, classify_crop, load_model
+from classifier import EXPECTED_CLASSES, classify_crop, load_model, read_labels
 from image_processing import (
     annotate_regions,
     composite_canvas,
@@ -24,20 +26,90 @@ from image_processing import (
     prepare_for_canvas,
     white_background_crop,
 )
+from user_auth import login as account_login, register as account_register, get_profile_photo, save_profile_photo
+
 from project_store import (
     PROJECTS_DB,
     add_comment,
     describe_project,
+    delete_project,
+    save_ai_feedback,
+    get_ai_feedback_summary,
+    get_ai_feedback_for_image,
     load_comments,
+    load_featured_project_image,
     load_projects,
     save_project,
     toggle_like,
 )
-from ui_theme import apply_app_theme, render_editor_step, render_page_header
+from ui_theme import apply_app_theme, render_brand_header, render_editor_page_header, render_editor_step, render_page_header, render_projects_section_heading
 
 
-st.set_page_config(page_title="Meine Stadt, meine Idee", page_icon="🏙️", layout="wide")
+ROOT = Path(__file__).resolve().parent
+MODEL_PATH = ROOT / "model" / "keras_model.h5"
+LABELS_PATH = ROOT / "model" / "labels.txt"
+
+st.set_page_config(page_title="Meine Stadt, meine Idee", layout="wide")
 apply_app_theme()
+if not st.session_state.get("account_username"):
+    render_page_header("WILLKOMMEN", "Meine Stadt, meine Idee", "Registriere dich mit deiner Stadt oder melde dich an, um lokale Projekte zu entdecken.")
+    login_col, register_col = st.columns(2)
+    with login_col:
+        with st.container(border=True):
+            st.subheader("Anmelden")
+            with st.form("account_login_form"):
+                login_username=st.text_input("Benutzername")
+                login_password=st.text_input("Passwort",type="password")
+                login_submit=st.form_submit_button("Anmelden",use_container_width=True)
+            if login_submit:
+                result=account_login(login_username,login_password)
+                if result:
+                    st.session_state["account_username"],st.session_state["account_city"]=result
+                    st.rerun()
+                else: st.error("Benutzername oder Passwort ist falsch.")
+    with register_col:
+        with st.container(border=True):
+            st.subheader("Registrieren")
+            with st.form("account_register_form"):
+                reg_username=st.text_input("Benutzername")
+                reg_password=st.text_input("Passwort (mind. 10 Zeichen)",type="password")
+                reg_city=st.text_input("Wohnstadt",placeholder="Zum Beispiel: Lübeck")
+                reg_submit=st.form_submit_button("Konto erstellen",use_container_width=True)
+            if reg_submit:
+                try:
+                    account_register(reg_username,reg_password,reg_city)
+                    st.session_state["account_username"]=reg_username.strip().lower()
+                    st.session_state["account_city"]=reg_city.strip()
+                    st.rerun()
+                except ValueError as exc: st.error(str(exc))
+    st.stop()
+render_brand_header(load_featured_project_image(PROJECTS_DB))
+
+
+def photo_canvas(
+    *,
+    background_image: Image.Image,
+    fill_color: str,
+    stroke_width: int,
+    stroke_color: str,
+    update_streamlit: bool,
+    height: int,
+    width: int,
+    drawing_mode: str,
+    key: str,
+):
+    """Canvas using the same configuration as the working standalone example."""
+    return drawable_canvas.st_canvas(
+        fill_color="rgba(255, 255, 255, 0.0)",
+        stroke_width=stroke_width,
+        stroke_color=stroke_color,
+        background_image=background_image.convert("RGB"),
+        height=height,
+        width=width,
+        drawing_mode=drawing_mode,
+        return_image_data=True,
+        key=key,
+    )
 
 
 def _submit_comment(project_id: str, voter_id: str, author_key: str, body_key: str) -> None:
@@ -64,11 +136,18 @@ def _toggle_project_analysis(project_id: str) -> None:
 
 
 def _project_difference_text(project: dict) -> str:
+    singular = {
+        "Bäume": "Baum",
+        "Beete": "Beet",
+        "Fahrradständer": "Fahrradständer",
+        "Bänke": "Bank",
+    }
     additions = []
-    for label, raw_count in project["counts"].items():
-        count = int(raw_count)
+    for label in EXPECTED_CLASSES:
+        count = int(project["counts"].get(label, 0))
         if count:
-            additions.append(f"{count} {label}")
+            noun = label if count != 1 else singular.get(label, label)
+            additions.append(f"{count} {noun}")
     if not additions:
         return "Im Entwurf wurden keine zusätzlichen Objekte erkannt."
     return "Hinzugefügt: " + " · ".join(additions)
@@ -86,11 +165,11 @@ def render_comparison(project: dict, container_key: str) -> None:
             st.html('<div class="comparison-arrow" aria-hidden="true">→</div>')
         with after_column:
             st.html('<span class="comparison-label">NACHHER</span>')
-            st.image(project["annotated_png"], use_container_width=True)
+            st.image(project["edited_png"], use_container_width=True)
         st.markdown(f'<div class="comparison-card-note">{escape(_project_difference_text(project))}</div>', unsafe_allow_html=True)
 
 
-def render_project_cards(projects: list[dict]) -> None:
+def render_project_cards(projects: list[dict], voter_id: str) -> None:
     for row_start in range(0, len(projects), 2):
         card_columns = st.columns(2)
         for column, project in zip(card_columns, projects[row_start : row_start + 2]):
@@ -100,104 +179,166 @@ def render_project_cards(projects: list[dict]) -> None:
                 image_data = b64encode(project["edited_png"]).decode("ascii")
                 project_url = f"?projekt={project['id']}"
                 location_label = project["location"] or "Ort nicht angegeben"
+                author_name = project.get("author", "") or "Stadtidee"
+                author_photo = get_profile_photo(author_name) if project.get("author") else None
+                author_data = b64encode(author_photo).decode("ascii") if author_photo else ""
+                avatar_markup = ('<img class="project-post-avatar" src="data:image/jpeg;base64,' + author_data + '" alt="">' if author_data else '<div class="project-post-avatar project-post-avatar-fallback">' + escape(author_name[:1].upper()) + '</div>')
                 card_html = f"""
-                    <a class="city-project-card" href="{project_url}" aria-label="Projekt {escape(project['title'])} öffnen">
+                    <div class="city-project-card">
+                      <div class="project-post-frame">{avatar_markup}<span class="project-post-author">{escape(author_name)}</span></div>
                       <div class="project-card-visual">
                         <img src="data:image/png;base64,{image_data}" alt="Entwurf: {escape(project['title'])}">
                         <div class="project-card-overlay">
-                          <span class="project-location">📍 {escape(location_label)}</span>
+                          <span class="project-location">{escape(location_label)}</span>
                           <h3>{escape(project['title'])}</h3>
                         </div>
-                        <span class="project-card-open" aria-hidden="true">↗</span>
                       </div>
                       <div class="project-card-copy">
                         <p>{escape(description_preview)}</p>
-                        <span class="project-card-link">Projekt ansehen <b>→</b></span>
                       </div>
-                    </a>
+                    </div>
                 """
-                column.html(card_html)
+                with column.container(key="project_card_" + project["id"]):
+                    st.html(card_html)
+                    # Transparent native action overlays the card, so the preview itself is clickable.
+                    if st.button("Projekt öffnen", key="open_project_" + project["id"], use_container_width=True):
+                        st.query_params["projekt"] = project["id"]
+                        st.rerun()
 
 
 def show_project_details(project: dict, voter_id: str) -> None:
-    if st.button("← Zurück zum Start", key=f"back_to_projects_{project['id']}"):
-        st.query_params.pop("projekt", None)
+    project_id = project["id"]
+    if st.session_state.get("detail_slider_project") != project_id:
+        st.session_state["detail_slider_project"] = project_id
+        st.session_state["detail_slider_step"] = 1
         st.session_state.pop("project_analysis_open_id", None)
+    step = int(st.session_state.get("detail_slider_step", 1))
+    steps = 4
+
+    if st.button("← Zurück zu den Projekten", key=f"detail_back_{project_id}"):
+        st.query_params.pop("projekt", None)
+        st.session_state.pop("detail_slider_project", None)
         st.rerun()
 
     submitted_at = datetime.fromisoformat(project["created_at"]).astimezone()
-    render_page_header(
-        "PROJEKTDETAILS",
-        project["title"],
-        f'{project["location"] or "Ort nicht angegeben"} · Eingereicht am {submitted_at:%d.%m.%Y um %H:%M}',
-        "🌿",
-    )
+    st.html("""
+    <style>
+    .detail-progress{display:flex;justify-content:center;gap:10px;margin:1.2rem 0}
+    .detail-progress-dot{height:11px;width:11px;border-radius:50%;background:#d7e5dc}
+    .detail-progress-dot.active{background:#087344;box-shadow:0 0 0 4px #dceee4}
+    .detail-hero{padding:1.1rem 1.4rem;border-radius:20px;background:linear-gradient(130deg,#eaf5ee,#f8fbf9);border:1px solid #d5e8dc;margin-bottom:1rem}
+    .detail-kicker{font-size:.75rem;letter-spacing:.13em;color:#327557;font-weight:800}
+    </style>
+    """)
+    st.html(f'<div class="detail-hero"><div class="detail-kicker">PROJEKT · {step} / {steps}</div></div>')
+    st.html('<div class="detail-progress">'+''.join(f'<span class="detail-progress-dot {"active" if i==step else ""}"></span>' for i in range(1,steps+1))+'</div>')
 
-    st.image(project["annotated_png"], caption="Projektbild · Entwurf", width=560)
+    # Reuse the editor's circular arrow styling and arrow glyphs.
+    st.html("""
+    <style>
+    .st-key-detail_prev:has(button:disabled), .st-key-detail_next:has(button:disabled) { display:none !important; }
+    .st-key-detail_prev, .st-key-detail_next {
+      position: fixed !important; top: 50vh !important; transform: translateY(-50%) !important;
+      z-index: 9999 !important; width: 58px !important;
+    }
+    .st-key-detail_prev { left: calc(20rem + 1.15rem) !important; }
+    .st-key-detail_next { right: 1.15rem !important; }
+    .st-key-detail_prev button, .st-key-detail_next button {
+      width: 58px !important; height: 58px !important; min-height: 58px !important;
+      border-radius: 50% !important; border: 1px solid rgba(15,105,66,.22) !important;
+      background: linear-gradient(145deg,#ffffff,#e5f3ea) !important;
+      color: #0b7044 !important; font-size: 1.55rem !important; font-weight: 900 !important; opacity:1 !important; visibility:visible !important;
+      box-shadow: 0 8px 26px rgba(8,78,48,.20), inset 0 1px 0 rgba(255,255,255,.9) !important;
+      transition: all .2s ease !important; padding: 0 !important;
+    }
+    .st-key-detail_prev button:hover, .st-key-detail_next button:hover {
+      transform: scale(1.08) !important; background: #0b7044 !important; color:white !important;
+      box-shadow:0 12px 30px rgba(8,78,48,.28) !important;
+    }
+    .st-key-detail_prev button:disabled, .st-key-detail_next button:disabled { opacity:.65 !important; cursor:not-allowed !important; color:#0b7044 !important; }\n    .st-key-detail_prev button p, .st-key-detail_next button p { color:#0b7044 !important; opacity:1 !important; visibility:visible !important; font-weight:900 !important; margin:0 !important; }
+    .st-key-detail_prev button p *, .st-key-detail_next button p * { color:#0b7044 !important; }
+    .st-key-detail_prev button:hover p, .st-key-detail_next button:hover p,
+    .st-key-detail_prev button:hover p *, .st-key-detail_next button:hover p * { color:white !important; }
+    .st-key-detail_prev button:not(:hover), .st-key-detail_next button:not(:hover) { color:#0b7044 !important; }
+    .st-key-detail_prev button:not(:hover) p, .st-key-detail_next button:not(:hover) p { color:#0b7044 !important; }
+    .st-key-detail_prev button:not(:hover) p *, .st-key-detail_next button:not(:hover) p * { color:#0b7044 !important; }
+    @media (max-width: 700px) {
+      .st-key-detail_prev { left:.45rem !important; } .st-key-detail_next { right:.45rem !important; }
+      .st-key-detail_prev, .st-key-detail_next, .st-key-detail_prev button, .st-key-detail_next button { width:46px !important; }
+      .st-key-detail_prev button, .st-key-detail_next button { height:46px !important;min-height:46px !important; }
+    }
+    </style>
+    """)
+    left_nav,right_nav=st.columns(2)
+    if left_nav.button("←",key="detail_prev",disabled=step<=1):
+        st.session_state["detail_slider_step"]=step-1;st.rerun()
+    if right_nav.button("→",key="detail_next",disabled=step>=steps):
+        st.session_state["detail_slider_step"]=step+1;st.rerun()
 
-    like_column, analysis_column = st.columns([1, 2])
-    like_label = "♥ Gefällt dir nicht mehr" if project["liked_by_viewer"] else "♡ Gefällt mir"
-    if like_column.button(f'{like_label} · {project["like_count"]}', key=f'detail_like_{project["id"]}'):
-        toggle_like(project["id"], voter_id, PROJECTS_DB)
-        st.rerun()
+    if step == 1:
+        render_page_header("PROJEKT", project["title"], f'{project.get("location") or "Ort nicht angegeben"} · {submitted_at:%d.%m.%Y}')
+        st.image(project["edited_png"], use_container_width=True)
+        st.markdown(f'<div class="project-description-strip"><strong>{escape(project["description"])}</strong></div>',unsafe_allow_html=True)
+        like_label = "Gefällt mir nicht mehr" if project["liked_by_viewer"] else "Gefällt mir"
+        cols=st.columns([1,1])
+        if cols[0].button(f'{like_label} · {project["like_count"]}',key=f"detail_like_{project_id}",use_container_width=True):
+            toggle_like(project_id,voter_id,PROJECTS_DB); st.rerun()
+        cols[1].button("Weiter: Standort",key=f"detail_next_1_{project_id}",use_container_width=True,on_click=lambda: st.session_state.update(detail_slider_step=2))
+        st.stop()
 
-    analysis_is_open = st.session_state.get("project_analysis_open_id") == project["id"]
-    analysis_column.button(
-        "Analyse schließen" if analysis_is_open else "⌕  Analyse starten",
-        key=f'open_analysis_{project["id"]}',
-        use_container_width=True,
-        on_click=_toggle_project_analysis,
-        args=(project["id"],),
-    )
+    if step == 2:
+        render_page_header("PROJEKT", "Standort", "Entdecke, wo die Idee umgesetzt werden könnte.")
+        project_location=str(project.get("location","")).strip()
+        if project_location:
+            st.html(f'<div class="detail-hero"><strong>{escape(project_location)}</strong></div>')
+            import pandas as pd
+            from geopy.geocoders import Nominatim
+            @st.cache_data(show_spinner=False)
+            def geocode_project_detail(address):
+                try:
+                    point=Nominatim(user_agent="meine_stadt_meine_idee").geocode(address,timeout=8)
+                    return (point.latitude,point.longitude) if point else None
+                except Exception: return None
+            coordinates=geocode_project_detail(project_location)
+            if coordinates:
+                st.map(pd.DataFrame([{"latitude":coordinates[0],"longitude":coordinates[1]}]),latitude="latitude",longitude="longitude",zoom=14,use_container_width=True)
+            else: st.info("Der Standort konnte nicht auf der Karte gefunden werden.")
+        else: st.info("Für dieses Projekt wurde kein Standort angegeben.")
+        if st.button("Weiter: Auswertung",key=f"detail_next_2_{project_id}",use_container_width=True): st.session_state["detail_slider_step"]=3; st.rerun()
+        st.stop()
 
-    if analysis_is_open:
-        st.subheader("Das wurde dem Ort hinzugefügt")
-        render_comparison(project, f"detail_comparison_{project['id']}")
-        st.html(
-            f'<div class="project-description-strip"><span class="leaf">🌿</span>'
-            f'<span><strong>{escape(_project_difference_text(project))}</strong><br>{escape(project["description"])}</span></div>'
-        )
-        categories = list(project["counts"].items())
-        if categories:
-            metric_columns = st.columns(min(len(categories), 3))
-            for index, (label, count) in enumerate(categories):
-                metric_columns[index % len(metric_columns)].metric(label, count)
+    if step == 3:
+        render_page_header("PROJEKT", "Die Veränderung", "Vergleiche den Ort vorher und nachher und entdecke die Auswertung.")
+        render_comparison(project,f"detail_comparison_{project_id}")
+        st.html(f'<div class="project-description-strip"><strong>{escape(_project_difference_text(project))}</strong><br>{escape(project["description"])}</div>')
+        metric_columns=st.columns(len(EXPECTED_CLASSES))
+        for column,label in zip(metric_columns,EXPECTED_CLASSES): column.metric(label,project["counts"].get(label,0))
+        if project["items"]:
+            with st.expander("Erkannte Objekte und Positionen"):
+                for item in project["items"]:
+                    st.write(f'{item["number"]}. {item["label"]} · Konfidenz {item["confidence"]:.0%} · {item["position"]} · {item["size"]}')
+        if st.button("Weiter: Kommentare",key=f"detail_next_3_{project_id}",use_container_width=True): st.session_state["detail_slider_step"]=4; st.rerun()
+        st.stop()
 
-    if analysis_is_open and project["items"]:
-        with st.expander("Erkannte Objekte und Positionen", expanded=analysis_is_open):
-            for item in project["items"]:
-                st.write(
-                    f'{item["number"]}. {item["label"]} · Konfidenz '
-                    f'{item["confidence"]:.0%} · {item["position"]} · {item["size"]}'
-                )
-
-    st.subheader(f'Kommentare ({project["comment_count"]})')
-    comments = load_comments(project["id"], PROJECTS_DB)
-    if comments:
-        for comment in comments:
-            comment_date = datetime.fromisoformat(comment["created_at"]).astimezone()
-            st.markdown(f'**{comment["author"]}** · {comment_date:%d.%m.%Y %H:%M}')
-            st.write(comment["body"])
-    else:
-        st.caption("Noch keine Kommentare. Teile einen freundlichen und konstruktiven Gedanken.")
-
-    error = st.session_state.pop("project_comment_error", None)
-    if error:
-        st.error(error)
-    success_for = st.session_state.pop("project_comment_success", None)
-    if success_for == project["id"]:
-        st.success("Dein Kommentar wurde hinzugefügt.")
-
-    author_key = f"comment_author_{project['id']}"
-    body_key = f"comment_body_{project['id']}"
-    st.text_input("Name (optional)", key=author_key, max_chars=80)
-    st.text_area("Kommentar", key=body_key, max_chars=2000, height=90)
-    st.button(
-        "Kommentar hinzufügen",
-        key=f"add_comment_{project['id']}",
-        on_click=_submit_comment,
-        args=(project["id"], voter_id, author_key, body_key),
-    )
+    if step == 4:
+        render_page_header("PROJEKT", "Community", "Teile konstruktives Feedback und diskutiere die Idee.")
+        st.subheader(f'Kommentare ({project["comment_count"]})')
+        comments=load_comments(project_id,PROJECTS_DB)
+        if comments:
+            for comment in comments:
+                comment_date=datetime.fromisoformat(comment["created_at"]).astimezone()
+                st.markdown(f'**{escape(comment["author"])}** · {comment_date:%d.%m.%Y %H:%M}')
+                st.write(comment["body"])
+        else: st.caption("Noch keine Kommentare. Teile einen freundlichen und konstruktiven Gedanken.")
+        error=st.session_state.pop("project_comment_error",None)
+        if error: st.error(error)
+        success_for=st.session_state.pop("project_comment_success",None)
+        if success_for==project_id: st.success("Dein Kommentar wurde hinzugefügt.")
+        author_key=f"comment_author_{project_id}"; body_key=f"comment_body_{project_id}"
+        st.text_input("Name (optional)",key=author_key,max_chars=80)
+        st.text_area("Kommentar",key=body_key,max_chars=2000,height=120)
+        st.button("Kommentar hinzufügen",key=f"add_comment_{project_id}",on_click=_submit_comment,args=(project_id,voter_id,author_key,body_key))
+        if st.button("Projektübersicht erneut ansehen",key=f"detail_restart_{project_id}",use_container_width=True): st.session_state["detail_slider_step"]=1; st.rerun()
 
 
 def show_start_page(voter_id: str) -> None:
@@ -205,9 +346,8 @@ def show_start_page(voter_id: str) -> None:
         "GEMEINSAM GESTALTEN",
         "Projektübersicht",
         "Klicke ein Projektbild an, um seine Reaktionen und den Entwurf zu entdecken.",
-        "🏙️",
     )
-    projects = load_projects(PROJECTS_DB, voter_id)
+    projects = load_projects(PROJECTS_DB, voter_id, city=st.session_state.get("account_city", ""))
     selected_id = st.query_params.get("projekt")
     if selected_id:
         selected = next((item for item in projects if item["id"] == selected_id), None)
@@ -220,6 +360,7 @@ def show_start_page(voter_id: str) -> None:
         st.info("Es gibt noch keine Projekte. Wechsle zu „Eigene Projekte“, um einen Vorschlag einzureichen.")
         return
 
+    st.html("""<div class="project-search-intro"><div class="project-search-symbol">⌕</div><div><div class="project-search-title">Finde deine Stadtidee</div><div class="project-search-subtitle">Suche nach einem Ort oder Platz in deiner Stadt.</div></div></div>""")
     location_query = st.text_input(
         "Projekte nach Ortsnamen suchen",
         placeholder="Zum Beispiel: Marktplatz oder Stadtpark",
@@ -235,16 +376,27 @@ def show_start_page(voter_id: str) -> None:
         st.caption(f'{len(visible_projects)} {project_word} für „{location_query}“')
     else:
         visible_projects = projects
-        st.caption("Beliebteste Projekte" if visible_projects else "")
+        if visible_projects:
+            render_projects_section_heading(len(visible_projects))
 
     if visible_projects:
-        render_project_cards(visible_projects)
+        render_project_cards(visible_projects, voter_id)
     elif location_query:
         st.info(f'Für „{location_query}“ wurden keine Projekte gefunden.')
 
 
 if st.session_state.pop("open_projects_after_submit", False):
     st.session_state["main_navigation"] = "Start"
+
+# Project cards open through a normal browser link, which creates a fresh
+# Streamlit session. Carry the anonymous browser identity in that link so the
+# same visitor keeps the same like state when opening and leaving a project.
+query_voter_id = st.query_params.get("voter")
+if query_voter_id:
+    try:
+        st.session_state["project_voter_id"] = UUID(query_voter_id).hex
+    except (ValueError, AttributeError, TypeError):
+        st.query_params.pop("voter", None)
 legacy_navigation = st.session_state.get("main_navigation")
 if legacy_navigation == "Projektübersicht":
     st.session_state["main_navigation"] = "Start"
@@ -252,23 +404,180 @@ elif legacy_navigation == "Idee einreichen":
     st.session_state["main_navigation"] = "Eigene Projekte"
 elif legacy_navigation == "Analyse":
     st.session_state["main_navigation"] = "Eigene Projekte"
-if st.query_params.get("projekt") and "main_navigation" not in st.session_state:
+if st.query_params.get("projekt"):
     st.session_state["main_navigation"] = "Start"
 
 with st.sidebar:
     st.html(
-        "<div class='sidebar-brand'><div class='sidebar-brand-icon'>🏙️</div>"
+        "<div class='sidebar-brand'><div class='sidebar-brand-icon'>MS</div>"
         "<div>Meine Stadt,<br>meine Idee<small>GEMEINSAM GESTALTEN</small></div></div>"
     )
+    st.caption(f"Angemeldet: {st.session_state.get('account_username', '')} · {st.session_state.get('account_city', '')}")
+    if st.button("Abmelden", use_container_width=True):
+        st.session_state.pop("account_username", None)
+        st.session_state.pop("account_city", None)
+        st.rerun()
     selected_page = st.radio(
-        "Navigation",
-        ["Start", "Eigene Projekte"],
+        "Menü",
+        ["Start", "Eigene Projekte", "Stadtkarte", "Profil"],
         key="main_navigation",
         format_func=lambda page: {
-            "Start": "⌂   Start",
-            "Eigene Projekte": "▥   Eigene Projekte",
+            "Start": "Start",
+            "Eigene Projekte": "Eigene Projekte",
+            "Stadtkarte": "Stadtkarte",
+            "Profil": "Profil",
         }[page],
     )
+
+if selected_page == "Profil":
+    username = st.session_state.get("account_username", "")
+    city = st.session_state.get("account_city", "")
+    photo = get_profile_photo(username)
+    render_page_header("MEIN BEREICH", "Dein Profil", "Verwalte deine Angaben und gestalte deinen persönlichen Auftritt.")
+
+    @st.dialog("Profilbild ändern", width="small")
+    def profile_photo_dialog():
+        st.html("<div class='profile-dialog-intro'>Gestalte dein Stadt-Konto mit einem neuen Bild. Wähle ein Foto, das dich repräsentiert.</div>")
+        dialog_upload = st.file_uploader("Neues Profilbild", type=["png", "jpg", "jpeg"], key="profile_dialog_upload")
+        save_col, cancel_col = st.columns(2)
+        if save_col.button("Bild speichern", key="profile_dialog_save", use_container_width=True, disabled=dialog_upload is None):
+            try:
+                profile_image = Image.open(dialog_upload).convert("RGB")
+                profile_image.thumbnail((600, 600))
+                buf = BytesIO()
+                profile_image.save(buf, format="JPEG", quality=88)
+                save_profile_photo(username, buf.getvalue())
+                st.success("Profilbild gespeichert.")
+                st.rerun()
+            except Exception:
+                st.error("Das Bild konnte nicht verarbeitet werden.")
+        if cancel_col.button("Abbrechen", key="profile_dialog_cancel", use_container_width=True):
+            st.rerun()
+
+    with st.container(key="profile_hero_card"):
+        avatar_col, identity_col = st.columns([1, 2.2], vertical_alignment="center")
+        with avatar_col:
+            with st.container(key="profile_avatar_panel"):
+                if photo:
+                    st.image(photo, width=220)
+                else:
+                    st.markdown("<div class='profile-avatar-placeholder'>MS</div>", unsafe_allow_html=True)
+                if st.button("Profilbild ändern", key="profile_avatar_change", use_container_width=True):
+                    profile_photo_dialog()
+        with identity_col:
+            st.html("<div class='profile-kicker'>DEIN STADT-KONTO</div>")
+            st.markdown(f"<div class='profile-display-name'>{escape(username)}</div>", unsafe_allow_html=True)
+            st.html("<div class='profile-status-pill'>Mit deiner Stadt verbunden</div>")
+            attribute_name_col, attribute_city_col = st.columns(2)
+            with attribute_name_col:
+                st.html("<div class='profile-attribute-label'>BENUTZERNAME</div>")
+                st.markdown(f"<div class='profile-attribute-value'>{escape(username)}</div>", unsafe_allow_html=True)
+            with attribute_city_col:
+                st.html("<div class='profile-attribute-label'>WOHNSTADT</div>")
+                st.markdown(f"<div class='profile-attribute-value'>{escape(city)}</div>", unsafe_allow_html=True)
+            st.caption("Dein Profil ist der Ausgangspunkt für deine Ideen in der Stadt.")
+    st.stop()
+
+if selected_page == "Stadtkarte":
+    render_page_header("GEMEINSAM GESTALTEN", "Stadtkarte", "Entdecke eingereichte Ideen an ihren konkreten Orten.")
+    projects_for_map = load_projects(PROJECTS_DB, city=st.session_state.get("account_city", ""))
+    import pandas as pd
+    if not projects_for_map:
+        st.info("Noch keine Projekte vorhanden.")
+    else:
+        from geopy.geocoders import Nominatim
+
+        @st.cache_data(show_spinner=False)
+        def geocode_city_location(address):
+            try:
+                geolocator = Nominatim(user_agent="meine_stadt_meine_idee_app")
+                point = geolocator.geocode(address, timeout=12, country_codes="de", exactly_one=True)
+                return (point.latitude, point.longitude) if point else None
+            except Exception:
+                return None
+
+        city_name = str(st.session_state.get("account_city", "")).strip()
+        city_query = f"{city_name}, Deutschland" if city_name else ""
+        city_coordinates = geocode_city_location(city_query) if city_query else None
+
+        st.markdown("#### Projekte auf der Karte")
+        st.caption("Die Markierungsfarbe zeigt, welche Art von Veränderung vorgeschlagen wird.")
+
+        map_categories = {
+            "Grün & Natur": {"color": "#23834b", "objects": {"Bäume", "Beete"}},
+            "Mobilität": {"color": "#2878c7", "objects": {"Fahrradständer"}},
+            "Aufenthalt": {"color": "#e39a24", "objects": {"Bänke"}},
+            "Gemischte Idee": {"color": "#8855bb", "objects": set()},
+        }
+        def categorize_project(project):
+            active = {label for label, amount in project.get("counts", {}).items() if int(amount) > 0}
+            matches = [name for name, spec in map_categories.items() if active & spec["objects"]]
+            if len(matches) > 1:
+                return "Gemischte Idee", map_categories["Gemischte Idee"]["color"]
+            if matches:
+                category = matches[0]
+                return category, map_categories[category]["color"]
+            return "Andere Idee", "#64748b"
+
+        legend_items = [
+            ("#23834b", "Grün & Natur"), ("#2878c7", "Mobilität"),
+            ("#e39a24", "Aufenthalt"), ("#8855bb", "Gemischte Idee"),
+            ("#64748b", "Andere Idee"),
+        ]
+        st.html('<div class="city-map-legend">'+''.join(f'<span class="city-map-legend-item"><i style="background:{color}"></i>{label}</span>' for color,label in legend_items)+'</div>')
+
+        mapped, unmapped = [], []
+        city_suffix = f"{city_name}, Deutschland" if city_name else "Deutschland"
+        with st.spinner("Projektorte werden präzise gesucht …"):
+            for project in projects_for_map:
+                address = str(project.get("location", "")).strip()
+                category, marker_color = categorize_project(project)
+                if not address:
+                    unmapped.append(project)
+                    continue
+                # Always include the account city and country to reduce ambiguous matches.
+                geocode_query = f"{address}, {city_suffix}" if city_name.casefold() not in address.casefold() else f"{address}, Deutschland"
+                coordinates = geocode_city_location(geocode_query)
+                if coordinates:
+                    mapped.append({
+                        "latitude": coordinates[0], "longitude": coordinates[1],
+                        "Projekt": project["title"], "Ort": address,
+                        "Kategorie": category, "color": marker_color,
+                    })
+                else:
+                    unmapped.append(project)
+
+        # Use Leaflet with OpenStreetMap tiles to explicitly center on the account's home city.
+        if city_coordinates:
+            map_points = json.dumps(mapped, ensure_ascii=False).replace("</", "<\\/")
+            map_center = json.dumps(city_coordinates)
+            map_html = f'''<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><style>html,body,#map{{height:500px;margin:0;width:100%;}} .leaflet-popup-content{{font-family:Arial,sans-serif;}} .leaflet-tile-pane{{filter:grayscale(0.75) saturate(0.35) contrast(0.9) brightness(1.04);}}</style></head><body><div id="map"></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script>const center={map_center};const points={map_points};const map=L.map('map').setView(center,13);L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',{{maxZoom:19,attribution:'&copy; OpenStreetMap'}}).addTo(map);points.forEach(p=>L.circleMarker([p.latitude,p.longitude],{{radius:9,color:p.color,fillColor:p.color,fillOpacity:0.85}}).addTo(map).bindPopup('<b>'+String(p.Projekt).replace(/[&<>]/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c]))+'</b><br>'+String(p.Ort)));</script></body></html>'''
+            st.components.v1.html(map_html, height=510, scrolling=False)
+        else:
+            st.info("Deine Wohnstadt konnte nicht geortet werden. Bitte prüfe sie im Profil.")
+        if mapped:
+            st.caption(f"{len(mapped)} Projekte korrekt geortet · {len(projects_for_map)} Projekte in deiner Stadt")
+        elif projects_for_map:
+            st.info("Es konnten keine Projektorte geortet werden. Bitte gib im Projekt eine Straße, einen Platz oder eine Hausnummer an.")
+
+        st.markdown("#### Eingereichte Ideen")
+        for project in projects_for_map:
+            with st.container(border=True):
+                image_col, details_col = st.columns([1, 2])
+                with image_col:
+                    st.image(project["edited_png"], use_container_width=True)
+                with details_col:
+                    st.markdown(f'**{escape(project["title"])}**')
+                    st.caption(project.get("location") or "Ort nicht angegeben")
+                    st.write(project["description"])
+                    st.caption(f'{project["like_count"]} Unterstützungen · {project["comment_count"]} Kommentare')
+                    if details_col.button("Projekt ansehen", key="map_open_" + project["id"], use_container_width=True):
+                        st.query_params["projekt"] = project["id"]
+                        st.session_state["main_navigation"] = "Start"
+                        st.rerun()
+        if unmapped:
+            st.caption(f"{len(unmapped)} Projekt(e) konnten nicht geortet werden; sie bleiben in der Projektliste sichtbar.")
+    st.stop()
 
 if selected_page == "Start":
     voter_id = st.session_state.setdefault("project_voter_id", uuid4().hex)
@@ -278,212 +587,312 @@ if selected_page == "Start":
 if st.query_params.get("projekt"):
     st.query_params.pop("projekt", None)
 
-render_page_header(
-    "EIGENE PROJEKTE",
-    "Neuen Vorschlag gestalten.",
-    "Lade einen Ort hoch, zeichne deine Ergänzungen ein und prüfe den Vorher-Nachher-Effekt.",
-    "🔎",
-)
+render_editor_page_header()
 
-
-@st.cache_resource(show_spinner="KI-Modell wird geladen …")
-def cached_model(model_id: str):
-    return load_model(model_id)
-
-
-with st.container(border=True, key="upload_panel"):
-    render_editor_step("01", "Foto und Ort", "Lade ein Bild hoch und gib an, wo sich der Platz befindet.")
-    image_source = st.radio(
-        "Bildquelle",
-        ["Datei hochladen", "Foto aufnehmen"],
-        horizontal=True,
-        key="image_source",
-    )
-    if image_source == "Datei hochladen":
-        uploaded = st.file_uploader("Foto auswählen", type=["png", "jpg", "jpeg", "webp"])
+# Manage projects submitted by the signed-in account.
+with st.expander("Meine eingereichten Projekte verwalten", expanded=False):
+    own_projects = load_projects(PROJECTS_DB, city=st.session_state.get("account_city", ""))
+    own_projects = [p for p in own_projects if str(p.get("author", "")).strip().lower() == str(st.session_state.get("account_username", "")).strip().lower()]
+    if not own_projects:
+        st.caption("Du hast noch keine Projekte eingereicht.")
     else:
-        uploaded = st.camera_input(
-            "Foto aufnehmen",
-            help="Erlaube den Kamerazugriff im Browser und nimm direkt ein Foto auf.",
-        )
+        st.caption("Hier kannst du deine eigenen Projekte dauerhaft löschen.")
+        for p in own_projects:
+            with st.container(border=True):
+                st.markdown(f"**{escape(p['title'])}**")
+                st.caption(p.get("location") or "Ort nicht angegeben")
+                delete_confirm = st.checkbox("Dieses Projekt wirklich löschen", key="delete_confirm_" + p["id"])
+                if st.button("Projekt löschen", key="delete_project_" + p["id"], disabled=not delete_confirm):
+                    if delete_project(p["id"], st.session_state.get("account_username", ""), PROJECTS_DB):
+                        st.success("Projekt gelöscht.")
+                        st.rerun()
+                    else:
+                        st.error("Das Projekt konnte nicht gelöscht werden.")
 
-    if uploaded is not None:
-        upload_signature = sha256(uploaded.getvalue()).hexdigest()[:12]
-        location_key = f"project_location_{upload_signature}"
-        location_name = st.text_input(
-            "Ortsname (erforderlich)",
-            placeholder="Zum Beispiel: Marktplatz Mainz",
-            help="Der Ortsname wird in der Projektübersicht zur Suche verwendet.",
-            max_chars=120,
-            key=location_key,
-        )
-    elif image_source == "Datei hochladen":
-        st.caption("Unterstützte Formate: PNG, JPG und WEBP.")
-    else:
-        st.caption("Sobald du ein Foto aufgenommen hast, kannst du es mit dem Ortsnamen versehen und bearbeiten.")
+st.markdown("### Projekt erstellen")
+if st.button("Projekt erstellen", key="launch_project_creation", use_container_width=True):
+    st.session_state["project_creation_dialog_open"] = True
 
-if uploaded is None:
-    st.stop()
-
-try:
-    original_image = ImageOps.exif_transpose(Image.open(uploaded)).convert("RGB")
-except (UnidentifiedImageError, OSError, ValueError) as exc:
-    st.error(f"Das Bild konnte nicht geöffnet werden. Bitte wähle eine gültige PNG-, JPG- oder WEBP-Datei. ({exc})")
-    st.stop()
-
-canvas_image, canvas_width, canvas_height = prepare_for_canvas(original_image)
-original_array = np.asarray(canvas_image)
-with st.container(border=True, key="drawing_panel"):
-    render_editor_step("02", "Deine Idee einzeichnen", "Zeichne direkt auf das Foto. Werkzeugleiste und Rückgängig-Funktion findest du auf der Zeichenfläche.")
-    tool = st.selectbox("Werkzeug", ["Freihand", "Rechteck", "Kreis", "Auswählen und anpassen"], index=0)
-    tool_map = {
-        "Freihand": "freedraw",
-        "Rechteck": "rect",
-        "Kreis": "circle",
-        "Auswählen und anpassen": "transform",
-    }
-    control_col, color_col = st.columns([1, 2])
-    with control_col:
-        stroke = st.slider("Strichbreite", 2, 40, 8)
-    with color_col:
-        color = st.color_picker("Zeichenfarbe", "#e53935")
-
-    if st.button("Zeichnung zurücksetzen"):
-        st.session_state["canvas_reset"] = st.session_state.get("canvas_reset", 0) + 1
-
-    canvas_key = sha256(uploaded.getvalue()).hexdigest()[:16]
-    canvas_result = st_canvas(
-        fill_color="rgba(0, 0, 0, 0)",
-        stroke_width=stroke,
-        stroke_color=color,
-        background_image=canvas_image,
-        update_streamlit=True,
-        height=canvas_height,
-        width=canvas_width,
-        drawing_mode=tool_map[tool],
-        key=f"city_canvas_{canvas_key}_{st.session_state.get('canvas_reset', 0)}",
-        display_toolbar=True,
-    )
-
-if canvas_result.image_data is None:
-    st.info("Zeichne oben eine oder mehrere Ideen ein.")
-    st.stop()
-
-canvas_rgba = np.asarray(canvas_result.image_data, dtype=np.uint8)
-try:
-    composite = composite_canvas(original_array, canvas_rgba)
-    boxes = find_drawings(original_array, composite)
-except (ValueError, cv2.error) as exc:
-    st.error(f"Die Zeichnung konnte nicht ausgewertet werden: {exc}")
-    st.stop()
-
-if not boxes:
-    st.info("Es wurden noch keine sichtbaren Zeichnungen erkannt. Zeichne mit einer kontrastierenden Farbe.")
-    st.stop()
-
-with st.container(border=True, key="comparison_panel"):
-    render_editor_step("03", "Vorher und nachher", "Vergleiche den Ort mit deiner eingezeichneten Idee.")
-    original_col, edited_col = st.columns(2)
-    original_col.image(canvas_image, caption="Vorher · Originalfoto", use_container_width=True)
-    edited_col.image(composite, caption="Nachher · Deine Idee", use_container_width=True)
-
-try:
-    model = cached_model(HUGGINGFACE_MODEL_ID)
-except Exception as exc:
-    st.error(f"Die Klassifikation ist derzeit nicht verfügbar: {exc}")
-    st.caption("Beim ersten Aufruf wird das Sketch-Classifier-Modell von Hugging Face geladen. Prüfe die Internetverbindung und versuche es erneut.")
-    st.stop()
-
-results: list[dict] = []
-failures: list[str] = []
-for number, (x, y, width, height) in enumerate(boxes, start=1):
-    try:
-        classification_image = white_background_crop(canvas_rgba, (x, y, width, height))
-        label, confidence = classify_crop(model, classification_image)
-        scale_x = original_image.width / canvas_width
-        scale_y = original_image.height / canvas_height
-        results.append({
-            "number": number,
-            "label": label,
-            "confidence": confidence,
-            "position": f"x {round(x * scale_x)}, y {round(y * scale_y)} px",
-            "size": f"{round(width * scale_x)} × {round(height * scale_y)} px",
-            "box": (x, y, width, height),
-            "classification_image": classification_image,
-        })
-    except Exception as exc:
-        failures.append(f"Bereich {number}: {exc}")
-
-annotated = annotate_regions(composite, results)
-counts = Counter(item["label"] for item in results)
-with st.container(border=True, key="results_panel"):
-    render_editor_step("04", "Erkannte Ergänzungen", "Das Modell ordnet jede Zeichnung einzeln einer Kategorie zu.")
-    annotated_col, count_col = st.columns([1.5, 1])
-    annotated_col.image(annotated, caption="Dein Entwurf mit klassifizierten Bereichen", use_container_width=True)
-
-    with count_col:
-        st.markdown("#### Anzahl je Kategorie")
-        if counts:
-            metric_columns = st.columns(min(len(counts), 2))
-            for index, (name, count) in enumerate(sorted(counts.items())):
-                metric_columns[index % len(metric_columns)].metric(name, count)
-        if results:
-            st.markdown("#### Einzelne Bereiche")
-            for item in results:
-                st.image(
-                    item["classification_image"],
-                    caption=f'Weißer KI-Ausschnitt · {item["label"]}',
-                    width=140,
-                )
-                st.write(f'**{item["number"]}. {item["label"]}** · Konfidenz {item["confidence"]:.0%} · {item["position"]} · {item["size"]}')
-        else:
-            st.warning("Es konnten keine Bereiche klassifiziert werden.")
-
-    if failures:
-        st.warning("Einige Bereiche wurden übersprungen: " + "; ".join(failures))
-    st.caption("Der Hugging-Face-Sketch-Classifier kennt 345 QuickDraw-Kategorien und klassifiziert jeden Bereich einzeln auf weißem Hintergrund. Das Ortsfoto bleibt im Entwurf sichtbar, wird aber nicht als Klassifikationshintergrund verwendet.")
-
-with st.container(border=True, key="proposal_panel"):
-    render_editor_step("05", "Projektvorschlag", "Prüfe den automatisch erstellten Text und teile deine Idee.")
-    try:
-        suggested_title, suggested_description = describe_project(dict(counts))
-    except ValueError:
-        st.info("Es gibt noch keine klassifizierten Objekte, aus denen ein Projektvorschlag erstellt werden kann.")
-    else:
-        count_signature = sha256(
-            json.dumps(dict(counts), ensure_ascii=False, sort_keys=True).encode("utf-8")
-        ).hexdigest()[:12]
-        st.caption("Titel und Beschreibung werden aus den erkannten Objekten vorgeschlagen. Den Titel kannst du vor dem Einreichen anpassen.")
-        title_key = f"project_title_{count_signature}"
-        st.markdown("**Vorgeschlagene Beschreibung**")
-        st.write(suggested_description)
-        with st.form(f"submit_project_{count_signature}"):
-            project_title = st.text_input(
-                "Projekttitel",
-                value=suggested_title,
-                key=title_key,
-            )
-            submitted = st.form_submit_button("Projekt einreichen")
-
-        if submitted:
-            try:
-                if not location_name.strip():
-                    raise ValueError("Bitte gib den Ortsnamen ein, damit das Projekt in der Übersicht gefunden werden kann.")
-                save_project(
-                    title=st.session_state.get(title_key, project_title),
-                    description=suggested_description,
-                    counts=dict(counts),
-                    items=results,
-                    original=original_image,
-                    edited=composite,
-                    annotated=annotated,
-                    database=PROJECTS_DB,
-                    location=location_name,
-                )
-            except (OSError, ValueError) as exc:
-                st.error(f"Das Projekt konnte nicht gespeichert werden: {exc}")
-            except Exception as exc:
-                st.error(f"Beim Speichern ist ein Datenbankfehler aufgetreten: {exc}")
+if st.session_state.get("project_creation_dialog_open"):
+    @st.dialog("Projekt erstellen", width="large")
+    def project_creation_dialog():
+        # Five-step wizard with separate analysis and publishing slides. State survives reruns.
+        slide = int(st.session_state.get("editor_slide", 1))
+        slide = min(5, max(1, slide))
+        def move_slide(target):
+            st.session_state["editor_slide"] = target
+            st.rerun()
+        
+        st.html("""
+        <style>
+        .editor-slide { animation: slideIn .32s ease both; }
+        [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"] { animation: slideIn .32s ease both; }
+        @keyframes slideIn { from {opacity:0; transform:translateX(32px)} to {opacity:1; transform:translateX(0)} }
+        .wizard-dots { display:flex; justify-content:center; gap:12px; margin:1.2rem 0 .4rem; }
+        .wizard-dot { width:12px;height:12px;border-radius:50%;background:#d6e3da;box-shadow:0 0 0 3px #edf4ef; }
+        .wizard-dot.active { background:#0b7044;box-shadow:0 0 0 4px #dceee2; }
+        .wizard-dot.done { background:#73a987; }
+        </style>
+        """)
+        st.caption(f"Schritt {slide} von 5")
+        st.html('<div class="wizard-dots">'+''.join(f'<span class="wizard-dot {"active" if i==slide else "done" if i<slide else ""}"></span>' for i in range(1,6))+'</div>')
+        
+        # Floating circular wizard navigation arrows
+        st.html("""
+        <style>
+        .st-key-wizard_nav_prev:has(button:disabled), .st-key-wizard_nav_next:has(button:disabled) { display:none !important; }
+        .st-key-wizard_nav_prev, .st-key-wizard_nav_next {
+          position: fixed !important; top: 50vh !important; transform: translateY(-50%) !important;
+          z-index: 9999 !important; width: 58px !important;
+        }
+        .st-key-wizard_nav_prev { left: calc(20rem + 1.15rem) !important; }
+        .st-key-wizard_nav_next { right: 1.15rem !important; }
+        .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button {
+          width: 58px !important; height: 58px !important; min-height: 58px !important;
+          border-radius: 50% !important; border: 1px solid rgba(15,105,66,.22) !important;
+          background: linear-gradient(145deg,#ffffff,#e5f3ea) !important;
+          color: #0b7044 !important; font-size: 1.55rem !important; font-weight: 900 !important; opacity:1 !important; visibility:visible !important;
+          box-shadow: 0 8px 26px rgba(8,78,48,.20), inset 0 1px 0 rgba(255,255,255,.9) !important;
+          transition: all .2s ease !important; padding: 0 !important;
+        }
+        .st-key-wizard_nav_prev button:hover, .st-key-wizard_nav_next button:hover {
+          transform: scale(1.08) !important; background: #0b7044 !important; color:white !important;
+          box-shadow:0 12px 30px rgba(8,78,48,.28) !important;
+        }
+        .st-key-wizard_nav_prev button:disabled, .st-key-wizard_nav_next button:disabled { opacity:.65 !important; cursor:not-allowed !important; color:#0b7044 !important; }
+        .st-key-wizard_nav_prev button p, .st-key-wizard_nav_next button p { color:#0b7044 !important; opacity:1 !important; visibility:visible !important; font-weight:900 !important; margin:0 !important; }
+        .st-key-wizard_nav_prev button p *, .st-key-wizard_nav_next button p * { color:#0b7044 !important; }
+        .st-key-wizard_nav_prev button:hover p, .st-key-wizard_nav_next button:hover p,
+        .st-key-wizard_nav_prev button:hover p *, .st-key-wizard_nav_next button:hover p * { color:white !important; }
+        .st-key-wizard_nav_prev button:not(:hover), .st-key-wizard_nav_next button:not(:hover) { color:#0b7044 !important; }
+        .st-key-wizard_nav_prev button:not(:hover) p, .st-key-wizard_nav_next button:not(:hover) p { color:#0b7044 !important; }
+        .st-key-wizard_nav_prev button:not(:hover) p *, .st-key-wizard_nav_next button:not(:hover) p * { color:#0b7044 !important; }
+        @media (max-width: 700px) {
+          .st-key-wizard_nav_prev { left:.45rem !important; } .st-key-wizard_nav_next { right:.45rem !important; }
+          .st-key-wizard_nav_prev, .st-key-wizard_nav_next, .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button { width:46px !important; }
+          .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button { height:46px !important;min-height:46px !important; }
+        }</style>
+        """)
+        nav_prev, nav_next = st.columns(2)
+        with nav_prev:
+            if st.button("←", key="wizard_nav_prev", disabled=slide <= 1, help="Eine Slide zurück"):
+                move_slide(slide - 1)
+        with nav_next:
+            if st.button("→", key="wizard_nav_next", disabled=slide >= 5, help="Eine Slide weiter"):
+                move_slide(slide + 1)
+        
+        
+        @st.cache_resource(show_spinner="Hugging-Face-Modell wird geladen …")
+        def cached_model():
+            return load_model()
+        
+        # Slide 1: photo selection
+        if slide == 1:
+            with st.container(border=True, key="upload_panel"):
+                render_editor_step("01", "Foto hochladen", "Wähle ein Bild deines Ortes aus oder nimm direkt ein Foto auf.")
+                image_source = st.radio("Bildquelle", ["Datei hochladen", "Foto aufnehmen"], horizontal=True, key=f"new_editor_source_{st.session_state.get('wizard_reset_n',0)}")
+                uploaded = st.file_uploader("Foto auswählen", type=["png","jpg","jpeg","webp"], key=f"new_editor_upload_{st.session_state.get('wizard_reset_n',0)}") if image_source=="Datei hochladen" else st.camera_input("Foto aufnehmen", key=f"new_editor_camera_{st.session_state.get('wizard_reset_n',0)}")
+                if uploaded:
+                    st.image(uploaded, caption="Ausgewähltes Foto", use_container_width=True)
+            if uploaded is not None:
+                st.session_state["wizard_upload_bytes"] = uploaded.getvalue()
+                st.session_state["wizard_upload_name"] = getattr(uploaded, "name", "foto")
+                if st.button("Weiter zum Ort", use_container_width=True):
+                    st.session_state["editor_slide"]=2
+                    st.rerun()
             else:
-                st.session_state["open_projects_after_submit"] = True
-                st.rerun()
+                st.caption("Wähle zunächst ein Foto, um fortzufahren.")
+            st.stop()
+        
+        uploaded = st.session_state.get("wizard_upload_bytes")
+        # Use a persisted byte copy, independent of the uploader widget state across reruns.
+        if uploaded is None:
+            st.warning("Bitte zuerst auf Schritt 1 ein Foto auswählen.")
+            if st.button("Zurück zu Foto", use_container_width=True): move_slide(1)
+            st.stop()
+        
+        try:
+            original_image = ImageOps.exif_transpose(Image.open(BytesIO(uploaded))).convert("RGB")
+        except (UnidentifiedImageError, OSError, ValueError) as exc:
+            st.error(f"Das Bild konnte nicht geöffnet werden. ({exc})")
+            if st.button("Foto neu auswählen"): move_slide(1)
+            st.stop()
+        
+        # Prepare the canvas image consistently for drawing and the later analysis slide.
+        canvas_image, canvas_width, canvas_height = prepare_for_canvas(original_image)
+        original_array = np.asarray(canvas_image)
+        
+        # Slide 3: drawing
+        if slide == 2:
+            with st.container(border=True, key="drawing_panel"):
+                render_editor_step("02", "Deine Idee einzeichnen", "Markiere die Ergänzungen direkt im Foto.")
+                tool = st.selectbox("Zeichenmodus", ["Freihand","Rechteck","Kreis","Auswählen und anpassen"], key="new_editor_tool")
+                tool_map={"Freihand":"freedraw","Rechteck":"rect","Kreis":"circle","Auswählen und anpassen":"transform"}
+                control_col,color_col=st.columns([1,2])
+                stroke=control_col.slider("Strichbreite",2,40,8,key="new_editor_stroke")
+                color=color_col.color_picker("Zeichenfarbe","#e53935",key="new_editor_color")
+                if st.button("Zeichnung zurücksetzen",key="new_editor_reset"):
+                    st.session_state["new_editor_reset_n"]=st.session_state.get("new_editor_reset_n",0)+1
+                    st.rerun()
+                canvas_key=sha256(uploaded).hexdigest()[:16]
+                canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}")
+            if canvas_result.image_data is not None:
+                canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
+                try:
+                    composite=composite_canvas(original_array,canvas_rgba)
+                    boxes=find_drawings(original_array,composite)
+                    st.session_state["wizard_canvas_rgba"]=canvas_rgba
+                    st.session_state["wizard_composite"]=composite
+                    st.session_state["wizard_boxes"]=boxes
+                except (ValueError,cv2.error) as exc: st.error(f"Zeichnung konnte nicht verarbeitet werden: {exc}")
+            back_col,next_col=st.columns(2)
+            if back_col.button("Zurück zum Foto",use_container_width=True): move_slide(1)
+            if next_col.button("Weiter zu den Details",use_container_width=True):
+                if not st.session_state.get("wizard_boxes"): st.error("Bitte zeichne mindestens eine Ergänzung ein.")
+                else: move_slide(3)
+            st.stop()
+        
+        # Slide 3: project details
+        if slide == 3:
+            # Initialize widget keys only before the widgets are instantiated.
+            if "wizard_location_input" not in st.session_state:
+                st.session_state["wizard_location_input"] = st.session_state.get("wizard_location", "")
+            if "wizard_date_input" not in st.session_state:
+                st.session_state["wizard_date_input"] = st.session_state.get("wizard_date", datetime.now().date())
+            with st.container(border=True, key="upload_panel"):
+                render_editor_step("03", "Ort und Details", "Gib die genaue Adresse oder einen möglichst präzisen Ort an, damit dein Projekt auf der Stadtkarte erscheint.")
+                location_input = st.text_input("Genauer Ort (Straße, Hausnummer und Stadt)", placeholder="Zum Beispiel: Musterstraße 1, Lübeck", help="Eine möglichst genaue Adresse hilft dabei, dein Projekt auf der Stadtkarte zu markieren.", max_chars=120, key="wizard_location_input")
+                date_input = st.date_input("Datum", key="wizard_date_input")
+                st.caption("Das Datum wird in der Projektbeschreibung mitgeführt.")
+                back_col, next_col = st.columns(2)
+                if back_col.button("Zurück zur Zeichnung", use_container_width=True): move_slide(2)
+                if next_col.button("Weiter zur Analyse", use_container_width=True):
+                    location_to_save = str(st.session_state.get("wizard_location_input", "")).strip()
+                    if not location_to_save:
+                        st.error("Bitte gib einen Ortsnamen ein.")
+                    else:
+                        # Copy widget values into non-widget keys before switching slides.
+                        st.session_state["wizard_location"] = location_to_save
+                        st.session_state["wizard_date"] = st.session_state.get("wizard_date_input", datetime.now().date())
+                        st.session_state["editor_slide"] = 4
+                        st.rerun()
+            st.stop()
+        
+        location_name = str(st.session_state.get("wizard_location") or st.session_state.get("wizard_location_input") or "").strip()
+        project_date = st.session_state.get("wizard_date") or st.session_state.get("wizard_date_input") or datetime.now().date()
+        
+        # Slide 4: analysis and publishing
+        canvas_rgba=st.session_state.get("wizard_canvas_rgba")
+        composite=st.session_state.get("wizard_composite")
+        boxes=st.session_state.get("wizard_boxes",[])
+        if canvas_rgba is None or composite is None or not boxes:
+            st.info("Bitte erst auf Schritt 3 zeichnen.")
+            if st.button("Zur Zeichenfläche"): move_slide(2)
+            st.stop()
+        with st.container(border=True,key="comparison_panel"):
+            render_editor_step("04","KI-Auswertung","Deine eingezeichneten Bereiche werden klassifiziert.")
+            original_col,edited_col=st.columns(2)
+            original_col.image(canvas_image,caption="Vorher · Original",use_container_width=True)
+            edited_col.image(composite,caption="Nachher · Entwurf",use_container_width=True)
+        
+        try:
+            labels=read_labels(None)
+            model=cached_model()
+        except Exception as exc:
+            st.error(f"Die Hugging-Face-KI kann nicht geladen werden: {exc}")
+            st.stop()
+        
+        results=[]; failures=[]
+        scale_x=original_image.width/canvas_width; scale_y=original_image.height/canvas_height
+        for number,(x,y,width,height) in enumerate(boxes,start=1):
+            try:
+                classification_image=white_background_crop(canvas_rgba,(x,y,width,height))
+                label,confidence,class_scores=classify_crop(model,classification_image,labels)
+                crop_buffer=BytesIO(); Image.fromarray(np.asarray(classification_image,dtype=np.uint8)).convert("RGB").save(crop_buffer,format="PNG")
+                crop_hash=sha256(crop_buffer.getvalue()).hexdigest()
+                saved_correction=get_ai_feedback_for_image(crop_hash)
+                feedback_applied=bool(saved_correction and saved_correction in EXPECTED_CLASSES)
+                if feedback_applied: label=saved_correction
+                results.append({"number":number,"label":label,"confidence":confidence,"class_scores":class_scores,"feedback_applied":feedback_applied,"image_hash":crop_hash,"position":f"x {round(x*scale_x)}, y {round(y*scale_y)} px","size":f"{round(width*scale_x)} × {round(height*scale_y)} px","box":(x,y,width,height),"classification_image":classification_image})
+            except Exception as exc: failures.append(f"Bereich {number}: {exc}")
+        annotated=annotate_regions(composite,results)
+        counts=Counter(item["label"] for item in results)
+        if slide == 4:
+            with st.container(border=True,key="results_panel"):
+                annotated_col,count_col=st.columns([1.5,1])
+                annotated_col.image(annotated,caption="KI-erkannt",use_container_width=True)
+                with count_col:
+                    st.markdown("#### Anzahl je Kategorie")
+                    for name in EXPECTED_CLASSES: st.metric(name,counts.get(name,0))
+                    for item in results:
+                        st.image(item["classification_image"],caption=f'{item["number"]}. {item["label"]} · {item["confidence"]:.0%}',width=140)
+                        st.caption(f'{item["position"]} · {item["size"]}')
+                        with st.expander("Modellwerte aller Klassen", expanded=False):
+                            for class_name in labels:
+                                st.write(str(class_name) + ": " + str(round(item["class_scores"].get(class_name, 0)*100,1)) + "%")
+                if failures: st.warning("Einige Bereiche wurden übersprungen: "+"; ".join(failures))
+            st.caption("Gespeicherte Korrekturen für identische Bildbereiche werden bei späteren Auswertungen automatisch als Kategorie übernommen. Das Modell selbst wird nicht neu trainiert.")
+            with st.expander("KI-Bewertung korrigieren oder Fehler melden", expanded=False):
+                feedback_items = results
+                for feedback_item in feedback_items:
+                    with st.container(border=True):
+                        st.write(f"**Bereich {feedback_item['number']}** · KI: {feedback_item['label']} ({feedback_item['confidence']:.0%})")
+                        corrected = st.selectbox("Korrekte Kategorie", EXPECTED_CLASSES, index=EXPECTED_CLASSES.index(feedback_item['label']) if feedback_item['label'] in EXPECTED_CLASSES else 0, key=f"feedback_correct_{feedback_item['number']}")
+                        reason = st.text_area("Was war falsch oder unklar? (optional)", key=f"feedback_reason_{feedback_item['number']}")
+                        if st.button("Feedback speichern", key=f"feedback_save_{feedback_item['number']}"):
+                            try:
+                                save_ai_feedback(original_label=feedback_item['label'], corrected_label=corrected, confidence=feedback_item['confidence'], reason=reason, username=st.session_state.get('account_username',''), image_hash=feedback_item.get('image_hash',''))
+                                st.success("Feedback gespeichert. Danke!")
+                            except Exception as exc:
+                                st.error(f"Feedback konnte nicht gespeichert werden: {exc}")
+            with st.expander("Evaluation – bisherige Feedbacks", expanded=False):
+                if st.session_state.get("account_username"):
+                    feedback_summary = get_ai_feedback_summary()
+                    if feedback_summary:
+                        st.caption(f"{len(feedback_summary)} gespeicherte Korrekturen")
+                        for old_label, new_label, confidence, reason_text, created_at in feedback_summary[:30]:
+                            st.write(f"{old_label} → {new_label} · {confidence:.0%} · {created_at}")
+                            if reason_text: st.caption(reason_text)
+                    else: st.caption("Noch keine Korrekturen gesammelt.")
+                st.caption("Die KI klassifiziert die markierten Bereiche einzeln auf weißem Hintergrund.")
+            if st.button("Weiter zur Projektbeschreibung", use_container_width=True): move_slide(5)
+            st.stop()
+        
+        # Slide 5: description and publishing
+        if slide == 5:
+            with st.container(border=True,key="proposal_panel"):
+                render_editor_step("05","Projektbeschreibung und Einreichung","Überprüfe den Vorschlag, gib ihm einen Titel und teile ihn.")
+                if results:
+                    try: suggested_title,suggested_description=describe_project(dict(counts))
+                    except ValueError: suggested_title="Stadtidee"; suggested_description="Ein Vorschlag zur Verbesserung dieses Ortes."
+                    detail=", ".join(f"{count} × {label}" for label,count in counts.items())
+                    # Defensive fallback: read the visible widget value as well as the saved value.
+                    location_name = str(st.session_state.get("wizard_location") or st.session_state.get("wizard_location_input") or "").strip()
+                    project_date = st.session_state.get("wizard_date") or st.session_state.get("wizard_date_input") or datetime.now().date()
+                    if location_name and not st.session_state.get("wizard_location"):
+                        st.session_state["wizard_location"] = location_name
+                    generated_description=f"An diesem Ort ({location_name}) am {project_date.strftime('%d.%m.%Y')} wurden folgende Ergänzungen vorgeschlagen: {detail}. {suggested_description}"
+                    st.markdown("**Beschreibung**"); st.write(generated_description)
+                    count_signature=sha256(json.dumps(dict(counts),ensure_ascii=False,sort_keys=True).encode("utf-8")).hexdigest()[:12]
+                    with st.form(f"submit_project_{count_signature}"):
+                        project_title=st.text_input("Projekttitel",value=suggested_title,key=f"new_editor_title_{count_signature}")
+                        submitted=st.form_submit_button("Projekt einreichen")
+                    if submitted:
+                        try:
+                            if not location_name: raise ValueError("Bitte gib den Ortsnamen ein.")
+                            save_project(title=project_title,description=generated_description,counts=dict(counts),items=results,original=original_image,edited=composite,annotated=annotated,database=PROJECTS_DB,location=location_name,city=st.session_state.get("account_city", ""),author=st.session_state.get("account_username", ""))
+                        except (OSError,ValueError) as exc: st.error(f"Projekt konnte nicht gespeichert werden: {exc}")
+                        except Exception as exc: st.error(f"Datenbankfehler beim Speichern: {exc}")
+                        else:
+                            st.success("Dein Vorschlag wurde gespeichert! Du kannst direkt ein weiteres Projekt erstellen.")
+                            # Reset wizard data and bump uploader widget keys for a fresh project.
+                            st.session_state["wizard_reset_n"] = st.session_state.get("wizard_reset_n", 0) + 1
+                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date"):
+                                st.session_state.pop(state_key, None)
+                            st.session_state["editor_slide"] = 1
+                            st.rerun()
+            if st.button("Zurück zur Analyse",use_container_width=True): move_slide(4)
+        back_col,_=st.columns([1,2])
+        if back_col.button("Zurück zum Zeichnen",use_container_width=True): move_slide(3)
+        
+    project_creation_dialog()
