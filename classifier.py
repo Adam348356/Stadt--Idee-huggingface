@@ -5,7 +5,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 EXPECTED_CLASSES = ("Bäume", "Beete", "Fahrradständer", "Bänke")
-LABEL_TRANSLATIONS = {"flower": "Blume", "flower with stem": "Blume", "tree": "Baum", "bench": "Bank", "bicycle": "Fahrrad", "car": "Auto", "bird": "Vogel", "house": "Haus", "umbrella": "Regenschirm"}
+LABEL_TRANSLATIONS = {"flower": "Blume", "flower with stem": "Blume", "rose": "Blume", "tulip": "Blume", "daisy": "Blume", "sunflower": "Blume", "orchid": "Blume", "lily": "Blume", "asparagus": "Pflanze", "cactus": "Pflanze", "mushroom": "Pilz", "tree": "Baum", "bench": "Bank", "bicycle": "Fahrrad", "car": "Auto", "bird": "Vogel", "house": "Haus", "umbrella": "Regenschirm"}
 HUGGINGFACE_MODEL_ID = "kmewhort/beit-sketch-classifier"
 CLASS_MAP = {"tree": "Bäume", "bench": "Bänke", "bicycle": "Fahrradständer", "flower": "Beete", "flower with stem": "Beete"}
 
@@ -56,9 +56,23 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
         raise ValueError("Das Modell hat ungültige Konfidenzwerte geliefert.")
     raw_predictions = [(str(network.config.id2label.get(i, network.config.id2label.get(str(i), "unknown"))), float(probabilities[i].item())) for i in range(probabilities.numel())]
     raw_predictions.sort(key=lambda pair: pair[1], reverse=True)
-    raw_top = [(LABEL_TRANSLATIONS.get(name.strip().lower(), name.strip().capitalize()), score) for name, score in raw_predictions[:8]]
-    # Use the model's best class from its complete label space, not a four-class remapping.
-    raw_label, confidence = raw_predictions[0]
-    label = LABEL_TRANSLATIONS.get(raw_label.strip().lower(), raw_label.strip().capitalize())
-    scores = {translated: score for translated, score in raw_top}
+    def broad_category(name):
+        key = name.strip().lower()
+        if key in LABEL_TRANSLATIONS:
+            return LABEL_TRANSLATIONS[key]
+        # Consolidate botanical subtypes into broad plant categories.
+        if any(term in key for term in ("flower", "blossom", "rose", "tulip", "daisy", "sunflower", "orchid", "lily")):
+            return "Blume"
+        if any(term in key for term in ("plant", "asparagus", "cactus", "fern", "leaf", "vegetable", "grass", "bush")):
+            return "Pflanze"
+        return key.replace("_", " ").capitalize()
+    # Aggregate probabilities by broad label so fine-grained model classes become useful general concepts.
+    grouped = {}
+    for raw_name, score in raw_predictions:
+        category = broad_category(raw_name)
+        grouped[category] = grouped.get(category, 0.0) + score
+    grouped_top = sorted(grouped.items(), key=lambda pair: pair[1], reverse=True)
+    label, confidence = grouped_top[0]
+    raw_top = grouped_top[:8]
+    scores = dict(raw_top)
     return label, confidence, scores, raw_top
