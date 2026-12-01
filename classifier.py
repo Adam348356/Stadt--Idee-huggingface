@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 EXPECTED_CLASSES = ("Bäume", "Beete", "Fahrradständer", "Bänke")
+LABEL_TRANSLATIONS = {"flower": "Blume", "flower with stem": "Blume", "tree": "Baum", "bench": "Bank", "bicycle": "Fahrrad", "car": "Auto", "bird": "Vogel", "house": "Haus", "umbrella": "Regenschirm"}
 HUGGINGFACE_MODEL_ID = "kmewhort/beit-sketch-classifier"
 CLASS_MAP = {"tree": "Bäume", "bench": "Bänke", "bicycle": "Fahrradständer", "flower": "Beete", "flower with stem": "Beete"}
 
@@ -53,15 +54,11 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
         raise ValueError("Das Hugging-Face-Modell liefert unerwartete Ausgaben.")
     if not torch.isfinite(probabilities).all():
         raise ValueError("Das Modell hat ungültige Konfidenzwerte geliefert.")
-    scores = {name: 0.0 for name in EXPECTED_CLASSES}
-    for idx, score in enumerate(probabilities):
-        raw = network.config.id2label.get(idx, network.config.id2label.get(str(idx), ""))
-        mapped = CLASS_MAP.get(str(raw).strip().lower())
-        if mapped:
-            scores[mapped] += float(score.item())
-    raw_top = sorted(
-        [(str(network.config.id2label.get(i, network.config.id2label.get(str(i), "unknown"))), float(probabilities[i].item())) for i in range(probabilities.numel())],
-        key=lambda pair: pair[1], reverse=True,
-    )[:8]
-    label = max(scores, key=scores.get)
-    return label, float(scores[label]), scores, raw_top
+    raw_predictions = [(str(network.config.id2label.get(i, network.config.id2label.get(str(i), "unknown"))), float(probabilities[i].item())) for i in range(probabilities.numel())]
+    raw_predictions.sort(key=lambda pair: pair[1], reverse=True)
+    raw_top = [(LABEL_TRANSLATIONS.get(name.strip().lower(), name.strip().capitalize()), score) for name, score in raw_predictions[:8]]
+    # Use the model's best class from its complete label space, not a four-class remapping.
+    raw_label, confidence = raw_predictions[0]
+    label = LABEL_TRANSLATIONS.get(raw_label.strip().lower(), raw_label.strip().capitalize())
+    scores = {translated: score for translated, score in raw_top}
+    return label, confidence, scores, raw_top
