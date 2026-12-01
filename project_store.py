@@ -20,13 +20,6 @@ _OBJECT_WORDS = {
     "Beete": ("Beet", "Beete"),
     "Fahrradständer": ("Fahrradständer", "Fahrradständer"),
     "Bänke": ("Bank", "Bänke"),
-    "Baum": ("Baum", "Bäume"),
-    "Bank": ("Bank", "Bänke"),
-    "Fahrrad": ("Fahrrad", "Fahrräder"),
-    "Brücke": ("Brücke", "Brücken"),
-    "Blume": ("Blume", "Blumen"),
-    "Gebäude": ("Gebäude", "Gebäude"),
-    "Park": ("Park", "Parks"),
 }
 
 
@@ -42,6 +35,8 @@ def _connect(database: Path) -> sqlite3.Connection:
             title TEXT NOT NULL,
             description TEXT NOT NULL,
             location TEXT NOT NULL DEFAULT '',
+            city TEXT NOT NULL DEFAULT '',
+            author TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             counts_json TEXT NOT NULL,
             items_json TEXT NOT NULL,
@@ -56,6 +51,10 @@ def _connect(database: Path) -> sqlite3.Connection:
     }
     if "location" not in project_columns:
         connection.execute("ALTER TABLE projects ADD COLUMN location TEXT NOT NULL DEFAULT ''")
+    if "city" not in project_columns:
+        connection.execute("ALTER TABLE projects ADD COLUMN city TEXT NOT NULL DEFAULT ''")
+    if "author" not in project_columns:
+        connection.execute("ALTER TABLE projects ADD COLUMN author TEXT NOT NULL DEFAULT ''")
     connection.execute(
         """CREATE TABLE IF NOT EXISTS project_comments (
                id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -75,6 +74,22 @@ def _connect(database: Path) -> sqlite3.Connection:
                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
            )"""
     )
+    # Older deployed databases may have been created before the composite
+    # primary key was introduced. Remove duplicate rows and enforce uniqueness
+    # explicitly so one browser identity can only like a project once.
+    connection.execute(
+        """DELETE FROM project_likes
+           WHERE rowid NOT IN (
+               SELECT MIN(rowid)
+               FROM project_likes
+               GROUP BY project_id, voter_id
+           )"""
+    )
+    connection.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_project_likes_project_voter
+           ON project_likes(project_id, voter_id)"""
+    )
+    connection.commit()
     return connection
 
 
@@ -151,10 +166,13 @@ def save_project(
     annotated: np.ndarray,
     database: Path = PROJECTS_DB,
     location: str = "",
+    city: str = "",
+    author: str = "",
 ) -> str:
     clean_title = title.strip()
     clean_description = description.strip()
     clean_location = location.strip()[:120]
+    clean_city = city.strip()[:100]
     if not clean_title or not clean_description:
         raise ValueError("Titel und Beschreibung dürfen nicht leer sein.")
 
@@ -170,14 +188,16 @@ def save_project(
     try:
         connection.execute(
             """INSERT INTO projects
-               (id, title, description, location, created_at, counts_json, items_json,
+               (id, title, description, location, city, author, created_at, counts_json, items_json,
                 original_png, edited_png, annotated_png)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 project_id,
                 clean_title,
                 clean_description,
                 clean_location,
+                clean_city,
+                author.strip()[:40],
                 datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 json.dumps(counts, ensure_ascii=False),
                 json.dumps(serializable_items, ensure_ascii=False),
@@ -195,13 +215,13 @@ def save_project(
     return project_id
 
 
-def load_projects(database: Path = PROJECTS_DB, voter_id: str | None = None) -> list[dict]:
+def load_projects(database: Path = PROJECTS_DB, voter_id: str | None = None, city: str | None = None) -> list[dict]:
     if not database.exists():
         return []
     connection = _connect(database)
     try:
         rows = connection.execute(
-            """SELECT id, title, description, location, created_at, counts_json, items_json,
+            """SELECT id, title, description, location, city, author, created_at, counts_json, items_json,
                       original_png, edited_png, annotated_png,
                       (SELECT COUNT(*) FROM project_likes l WHERE l.project_id = p.id) AS like_count,
                       (SELECT COUNT(*) FROM project_comments c WHERE c.project_id = p.id) AS comment_count,
@@ -213,9 +233,14 @@ def load_projects(database: Path = PROJECTS_DB, voter_id: str | None = None) -> 
     finally:
         connection.close()
 
+    if city:
+        rows = [row for row in rows if str(row["city"] or "").strip().casefold() == city.strip().casefold()]
+
     return [
         {
             "id": row["id"],
+            "city": row["city"],
+            "author": row["author"],
             "title": row["title"],
             "description": row["description"],
             "location": row["location"],
@@ -233,6 +258,22 @@ def load_projects(database: Path = PROJECTS_DB, voter_id: str | None = None) -> 
     ]
 
 
+def load_featured_project_image(database: Path = PROJECTS_DB) -> bytes | None:
+    """Return one recent project preview for the shared app header."""
+    if not database.exists():
+        return None
+    connection = _connect(database)
+    try:
+        row = connection.execute(
+            """SELECT edited_png FROM projects
+               ORDER BY created_at DESC, rowid DESC
+               LIMIT 1"""
+        ).fetchone()
+        return row["edited_png"] if row else None
+    finally:
+        connection.close()
+
+
 def load_project(project_id: str, database: Path = PROJECTS_DB) -> dict | None:
     if not database.exists():
         return None
@@ -243,11 +284,14 @@ def load_project(project_id: str, database: Path = PROJECTS_DB) -> dict | None:
 
 
 def toggle_like(project_id: str, voter_id: str, database: Path = PROJECTS_DB) -> bool:
-    """Toggle one like per Streamlit browser session; return the new liked state."""
+    """Toggle one like per persistent browser identity; return the new state."""
     if not voter_id.strip():
-        raise ValueError("Für ein Like fehlt die Sitzungskennung.")
+        raise ValueError("Für ein Like fehlt die Besucherkennung.")
     connection = _connect(database)
     try:
+        # Serialize the read/modify/write sequence. The unique index above is
+        # the final guard against duplicate likes from concurrent requests.
+        connection.execute("BEGIN IMMEDIATE")
         exists = connection.execute(
             "SELECT 1 FROM projects WHERE id = ?", (project_id,)
         ).fetchone()
@@ -265,10 +309,14 @@ def toggle_like(project_id: str, voter_id: str, database: Path = PROJECTS_DB) ->
             new_state = False
         else:
             connection.execute(
-                "INSERT INTO project_likes (project_id, voter_id, created_at) VALUES (?, ?, ?)",
+                """INSERT OR IGNORE INTO project_likes (project_id, voter_id, created_at)
+                   VALUES (?, ?, ?)""",
                 (project_id, voter_id, datetime.now(timezone.utc).isoformat(timespec="seconds")),
             )
-            new_state = True
+            new_state = connection.execute(
+                "SELECT 1 FROM project_likes WHERE project_id = ? AND voter_id = ?",
+                (project_id, voter_id),
+            ).fetchone() is not None
         connection.commit()
         return new_state
     except Exception:
@@ -330,3 +378,65 @@ def load_comments(project_id: str, database: Path = PROJECTS_DB) -> list[dict]:
     finally:
         connection.close()
     return [dict(row) for row in rows]
+
+
+def delete_project(project_id: str, author: str, database: Path = PROJECTS_DB) -> bool:
+    """Delete a project only when its saved author matches the signed-in user."""
+    clean_author = author.strip().lower()
+    connection = _connect(database)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT author FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if row is None or str(row["author"] or "").strip().lower() != clean_author:
+            connection.rollback()
+            return False
+        connection.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        connection.commit()
+        return True
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+# AI evaluation feedback storage (kept separate from public projects)
+AI_FEEDBACK_DB = PROJECTS_DB.with_name("ai_feedback.sqlite3")
+
+def save_ai_feedback(*, original_label: str, corrected_label: str, confidence: float, reason: str, username: str, image_hash: str = "", database: Path = AI_FEEDBACK_DB) -> None:
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("""CREATE TABLE IF NOT EXISTS ai_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            original_label TEXT NOT NULL, corrected_label TEXT NOT NULL, confidence REAL NOT NULL,
+            reason TEXT, username TEXT, image_hash TEXT NOT NULL DEFAULT '')""")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(ai_feedback)")}
+        if "image_hash" not in columns:
+            connection.execute("ALTER TABLE ai_feedback ADD COLUMN image_hash TEXT NOT NULL DEFAULT ''")
+        connection.execute("INSERT INTO ai_feedback (original_label, corrected_label, confidence, reason, username, image_hash) VALUES (?, ?, ?, ?, ?, ?)",
+            (original_label, corrected_label, float(confidence), reason.strip(), username, image_hash))
+        connection.commit()
+    finally: connection.close()
+
+def get_ai_feedback_summary(database: Path = AI_FEEDBACK_DB):
+    import sqlite3
+    if not database.exists(): return []
+    connection=sqlite3.connect(database)
+    try:
+        connection.execute("""CREATE TABLE IF NOT EXISTS ai_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            original_label TEXT NOT NULL, corrected_label TEXT NOT NULL, confidence REAL NOT NULL,
+            reason TEXT, username TEXT)""")
+        return connection.execute("SELECT original_label, corrected_label, confidence, reason, created_at FROM ai_feedback ORDER BY id DESC").fetchall()
+    finally: connection.close()
+
+
+def get_ai_feedback_for_image(image_hash: str, database: Path = AI_FEEDBACK_DB):
+    if not database.exists() or not image_hash: return None
+    connection = sqlite3.connect(database)
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(ai_feedback)")}
+        if "image_hash" not in columns: return None
+        row = connection.execute("SELECT corrected_label FROM ai_feedback WHERE image_hash = ? ORDER BY id DESC LIMIT 1", (image_hash,)).fetchone()
+        return row[0] if row else None
+    finally: connection.close()
