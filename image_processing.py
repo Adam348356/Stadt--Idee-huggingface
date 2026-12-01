@@ -66,7 +66,7 @@ def white_background_crop(
     The original photo is deliberately not included. Transparent pixels from the
     drawable canvas become white; only the user's strokes remain in the crop.
     The square canvas preserves the drawing's proportions when resized by the
-    Hugging Face sketch classifier.
+    Teachable Machine classifier.
     """
     if canvas_rgba.ndim != 3 or canvas_rgba.shape[2] < 4:
         raise ValueError("Die Zeichenebene muss RGBA-Daten enthalten.")
