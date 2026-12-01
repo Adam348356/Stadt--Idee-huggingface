@@ -241,7 +241,7 @@ def show_project_details(project: dict, voter_id: str) -> None:
       position: fixed !important; top: 50vh !important; transform: translateY(-50%) !important;
       z-index: 9999 !important; width: 58px !important;
     }
-    .st-key-detail_prev { left: calc(20rem + 1.15rem) !important; }
+    .st-key-detail_prev { left: clamp(1rem, calc((100vw - 1220px) / 2 + 21.5rem), 24rem) !important; }
     .st-key-detail_next { right: 1.15rem !important; }
     .st-key-detail_prev button, .st-key-detail_next button {
       width: 58px !important; height: 58px !important; min-height: 58px !important;
@@ -645,7 +645,7 @@ if st.session_state.get("project_creation_dialog_open"):
           position: fixed !important; top: 50vh !important; transform: translateY(-50%) !important;
           z-index: 9999 !important; width: 58px !important;
         }
-        .st-key-wizard_nav_prev { left: calc(20rem + 1.15rem) !important; }
+        .st-key-wizard_nav_prev { left: clamp(1rem, calc((100vw - 1220px) / 2 + 21.5rem), 24rem) !important; }
         .st-key-wizard_nav_next { right: 1.15rem !important; }
         .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button {
           width: 58px !important; height: 58px !important; min-height: 58px !important;
