@@ -241,8 +241,8 @@ def show_project_details(project: dict, voter_id: str) -> None:
       position: fixed !important; top: 50vh !important; transform: translateY(-50%) !important;
       z-index: 9999 !important; width: 58px !important;
     }
-    .st-key-detail_prev { left: 1.15rem !important; }
-    .st-key-detail_next { right: 1.15rem !important; }
+    .st-key-detail_prev { left: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; }
+    .st-key-detail_next { right: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; }
     .st-key-detail_prev button, .st-key-detail_next button {
       width: 58px !important; height: 58px !important; min-height: 58px !important;
       border-radius: 50% !important; border: 1px solid rgba(15,105,66,.22) !important;
@@ -634,10 +634,10 @@ if st.session_state.get("project_creation_dialog_open"):
         .wizard-dot.done { background:#73a987; }
 
         /* Anchor the widget itself, not its half-width Streamlit column. */
-        div[class*="st-key-wizard_nav_prev"] { left: 1.15rem !important; right:auto !important; }
-        div[class*="st-key-wizard_nav_next"] { right: 1.15rem !important; left:auto !important; }
-        div[class*="st-key-detail_prev"] { left: 1.15rem !important; right:auto !important; }
-        div[class*="st-key-detail_next"] { right: 1.15rem !important; left:auto !important; }
+        div[class*="st-key-wizard_nav_prev"] { left: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; right:auto !important; }
+        div[class*="st-key-wizard_nav_next"] { right: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; left:auto !important; }
+        div[class*="st-key-detail_prev"] { left: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; right:auto !important; }
+        div[class*="st-key-detail_next"] { right: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; left:auto !important; }
         @media (max-width:700px) {
           div[class*="st-key-wizard_nav_prev"], div[class*="st-key-detail_prev"] { left:.45rem !important; }
           div[class*="st-key-wizard_nav_next"], div[class*="st-key-detail_next"] { right:.45rem !important; }
@@ -655,8 +655,8 @@ if st.session_state.get("project_creation_dialog_open"):
           position: fixed !important; top: 50vh !important; transform: translateY(-50%) !important;
           z-index: 9999 !important; width: 58px !important;
         }
-        .st-key-wizard_nav_prev { left: 1.15rem !important; }
-        .st-key-wizard_nav_next { right: 1.15rem !important; }
+        .st-key-wizard_nav_prev { left: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; }
+        .st-key-wizard_nav_next { right: max(1.15rem, calc((100vw - 1200px) / 2 - 72px)) !important; }
         .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button {
           width: 58px !important; height: 58px !important; min-height: 58px !important;
           border-radius: 50% !important; border: 1px solid rgba(15,105,66,.22) !important;
