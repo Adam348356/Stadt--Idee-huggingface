@@ -1,21 +1,20 @@
-"""Hugging Face sketch classification adapted to the city's four categories."""
+"""Hugging Face QuickDraw sketch classification for the city app."""
 from __future__ import annotations
 import os
+import re
 import numpy as np
 from PIL import Image
 
 EXPECTED_CLASSES = ("Bäume", "Beete", "Fahrradständer", "Bänke")
 HUGGINGFACE_MODEL_ID = "kmewhort/beit-sketch-classifier"
 
-# Sketch classes are semantic proxies; the model does not directly train on bike racks or flower beds.
+# This model is trained on QuickDraw sketch categories, not urban furniture.
+# Only map labels that are direct sketch-category matches.
 CLASS_MAP = {
     "tree": "Bäume",
-    "palm tree": "Bäume",
     "bench": "Bänke",
-    "flower": "Beete",
-    "flower with stem": "Beete",
-    "potted plant": "Beete",
     "bicycle": "Fahrradständer",
+    "flower with stem": "Beete",
 }
 
 def read_labels(path=None):
@@ -29,11 +28,20 @@ def load_model(model_id: str = HUGGINGFACE_MODEL_ID):
     model.eval()
     return processor, model
 
+def _canonicalize_sketch(crop_rgb: np.ndarray) -> Image.Image:
+    """QuickDraw-style black strokes on a clean white background."""
+    rgb=np.asarray(crop_rgb[:,:,:3],dtype=np.uint8)
+    gray=Image.fromarray(rgb,mode="RGB").convert("L")
+    # Canvas strokes are colored (often red); the model's training sketches
+    # were monochrome. Thresholding removes stroke color and anti-aliasing.
+    binary=gray.point(lambda pixel: 0 if pixel < 220 else 255, mode="L")
+    return binary.convert("RGB")
+
 def classify_crop(model, crop_rgb: np.ndarray, labels=None):
     if crop_rgb.size==0 or crop_rgb.shape[0]<8 or crop_rgb.shape[1]<8:
         raise ValueError("Der erkannte Ausschnitt ist zu klein.")
     processor, network=model
-    image=Image.fromarray(np.asarray(crop_rgb[:,:,:3],dtype=np.uint8),mode="RGB")
+    image=_canonicalize_sketch(crop_rgb)
     inputs=processor(images=image,return_tensors="pt")
     import torch
     with torch.inference_mode():
@@ -43,18 +51,15 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
         raise ValueError("Das Hugging-Face-Modell liefert unerwartete Ausgaben.")
     if not torch.isfinite(probabilities).all():
         raise ValueError("Das Modell hat ungültige Konfidenzwerte geliefert.")
-    # Aggregate mapped scores into the app's four classes.
+
+    # Keep the original probabilities; do not inflate them by renormalizing
+    # only the four mapped categories. The four values are raw model scores.
     scores={name:0.0 for name in EXPECTED_CLASSES}
     for idx,score in enumerate(probabilities):
         raw=network.config.id2label.get(idx,network.config.id2label.get(str(idx),""))
-        mapped=CLASS_MAP.get(str(raw).strip().lower())
+        key=str(raw).strip().lower()
+        mapped=CLASS_MAP.get(key)
         if mapped:
             scores[mapped]+=float(score.item())
-    mapped_total=sum(scores.values())
-    if mapped_total<=0:
-        raise ValueError("Das Hugging-Face-Modell hat keine der vier Zielklassen erkannt.")
-    # Re-normalize only the mapped urban categories to make their relative
-    # scores comparable in the UI.
-    scores={name:value/mapped_total for name,value in scores.items()}
     label=max(scores,key=scores.get)
     return label,float(scores[label]),scores
