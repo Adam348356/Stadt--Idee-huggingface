@@ -819,13 +819,13 @@ if st.session_state.get("project_creation_dialog_open"):
         for number,(x,y,width,height) in enumerate(boxes,start=1):
             try:
                 classification_image=white_background_crop(canvas_rgba,(x,y,width,height))
-                label,confidence,class_scores=classify_crop(model,classification_image,labels)
+                label,confidence,class_scores,raw_top=classify_crop(model,classification_image,labels)
                 crop_buffer=BytesIO(); Image.fromarray(np.asarray(classification_image,dtype=np.uint8)).convert("RGB").save(crop_buffer,format="PNG")
                 crop_hash=sha256(crop_buffer.getvalue()).hexdigest()
                 saved_correction=get_ai_feedback_for_image(crop_hash)
                 feedback_applied=bool(saved_correction and saved_correction in EXPECTED_CLASSES)
                 if feedback_applied: label=saved_correction
-                results.append({"number":number,"label":label,"confidence":confidence,"class_scores":class_scores,"feedback_applied":feedback_applied,"image_hash":crop_hash,"position":f"x {round(x*scale_x)}, y {round(y*scale_y)} px","size":f"{round(width*scale_x)} × {round(height*scale_y)} px","box":(x,y,width,height),"classification_image":classification_image})
+                results.append({"number":number,"label":label,"confidence":confidence,"class_scores":class_scores,"raw_top":raw_top,"feedback_applied":feedback_applied,"image_hash":crop_hash,"position":f"x {round(x*scale_x)}, y {round(y*scale_y)} px","size":f"{round(width*scale_x)} × {round(height*scale_y)} px","box":(x,y,width,height),"classification_image":classification_image})
             except Exception as exc: failures.append(f"Bereich {number}: {exc}")
         annotated=annotate_regions(composite,results)
         counts=Counter(item["label"] for item in results)
