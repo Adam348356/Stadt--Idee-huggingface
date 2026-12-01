@@ -14,6 +14,7 @@ CLASS_MAP = {
     "tree": "Bäume",
     "bench": "Bänke",
     "bicycle": "Fahrradständer",
+    "flower": "Beete",
     "flower with stem": "Beete",
 }
 
@@ -61,5 +62,7 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
         mapped=CLASS_MAP.get(key)
         if mapped:
             scores[mapped]+=float(score.item())
+    raw_top=[(str(network.config.id2label.get(i, network.config.id2label.get(str(i), "unknown"))), float(probabilities[i].item())) for i in range(probabilities.numel())]
+    raw_top.sort(key=lambda pair: pair[1], reverse=True)
     label=max(scores,key=scores.get)
-    return label,float(scores[label]),scores
+    return label,float(scores[label]),scores,raw_top[:8]
