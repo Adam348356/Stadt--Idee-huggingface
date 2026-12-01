@@ -50,5 +50,11 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
         mapped=CLASS_MAP.get(str(raw).strip().lower())
         if mapped:
             scores[mapped]+=float(score.item())
+    mapped_total=sum(scores.values())
+    if mapped_total<=0:
+        raise ValueError("Das Hugging-Face-Modell hat keine der vier Zielklassen erkannt.")
+    # Re-normalize only the mapped urban categories to make their relative
+    # scores comparable in the UI.
+    scores={name:value/mapped_total for name,value in scores.items()}
     label=max(scores,key=scores.get)
     return label,float(scores[label]),scores
