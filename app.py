@@ -741,9 +741,11 @@ if st.session_state.get("project_creation_dialog_open"):
                 control_col,color_col=st.columns([1,2])
                 stroke=control_col.slider("Strichbreite",2,40,8,key="new_editor_stroke")
                 color=color_col.color_picker("Zeichenfarbe","#e53935",key="new_editor_color")
-                if st.button("Zeichnung zurücksetzen",key="new_editor_reset"):
-                    st.session_state["new_editor_reset_n"]=st.session_state.get("new_editor_reset_n",0)+1
-                    st.rerun()
+                reset_left, reset_center, reset_right = st.columns([1,1,1])
+                with reset_center:
+                    if st.button("Zeichnung zurücksetzen",key="new_editor_reset",use_container_width=True):
+                        st.session_state["new_editor_reset_n"]=st.session_state.get("new_editor_reset_n",0)+1
+                        st.rerun()
                 canvas_key=sha256(uploaded).hexdigest()[:16]
                 canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}")
             if canvas_result.image_data is not None:
