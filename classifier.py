@@ -10,8 +10,11 @@ HUGGINGFACE_MODEL_ID = "kmewhort/beit-sketch-classifier"
 # Sketch classes are semantic proxies; the model does not directly train on bike racks or flower beds.
 CLASS_MAP = {
     "tree": "Bäume",
+    "palm tree": "Bäume",
     "bench": "Bänke",
     "flower": "Beete",
+    "flower with stem": "Beete",
+    "potted plant": "Beete",
     "bicycle": "Fahrradständer",
 }
 
