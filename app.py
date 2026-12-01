@@ -655,8 +655,8 @@ if st.session_state.get("project_creation_dialog_open"):
           position: fixed !important; top: 50vh !important; transform: translateY(-50%) !important;
           z-index: 9999 !important; width: 58px !important;
         }
-        .st-key-wizard_nav_prev { left: max(1.15rem, calc((100vw - 1200px) / 2 - 380px)) !important; }
-        .st-key-wizard_nav_next { right: max(1.15rem, calc((100vw - 1200px) / 2 - 380px)) !important; }
+        .st-key-wizard_nav_prev { left: -76px !important; }
+        .st-key-wizard_nav_next { right: -76px !important; }
         .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button {
           width: 58px !important; height: 58px !important; min-height: 58px !important;
           border-radius: 50% !important; border: 1px solid rgba(15,105,66,.22) !important;
@@ -678,7 +678,7 @@ if st.session_state.get("project_creation_dialog_open"):
         .st-key-wizard_nav_prev button:not(:hover) p, .st-key-wizard_nav_next button:not(:hover) p { color:#0b7044 !important; }
         .st-key-wizard_nav_prev button:not(:hover) p *, .st-key-wizard_nav_next button:not(:hover) p * { color:#0b7044 !important; }
         @media (max-width: 700px) {
-          .st-key-wizard_nav_prev { left:.45rem !important; } .st-key-wizard_nav_next { right:.45rem !important; }
+          .st-key-wizard_nav_prev { left: -76px !important; }
           .st-key-wizard_nav_prev, .st-key-wizard_nav_next, .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button { width:46px !important; }
           .st-key-wizard_nav_prev button, .st-key-wizard_nav_next button { height:46px !important;min-height:46px !important; }
         }</style>
