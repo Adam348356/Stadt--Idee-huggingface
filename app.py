@@ -835,13 +835,13 @@ if st.session_state.get("project_creation_dialog_open"):
                 annotated_col.image(annotated,caption="KI-erkannt",use_container_width=True)
                 with count_col:
                     st.markdown("#### Anzahl je Kategorie")
-                    for name in EXPECTED_CLASSES: st.metric(name,counts.get(name,0))
+                    for name,amount in sorted(counts.items()): st.metric(name,amount)
                     for item in results:
                         st.image(item["classification_image"],caption=f'{item["number"]}. {item["label"]} · {item["confidence"]:.0%}',width=140)
                         st.caption(f'{item["position"]} · {item["size"]}')
-                        with st.expander("Modellwerte aller Klassen", expanded=False):
-                            for class_name in labels:
-                                st.write(str(class_name) + ": " + str(round(item["class_scores"].get(class_name, 0)*100,1)) + "%")
+                        with st.expander("Top-Modellkategorien", expanded=False):
+                            for class_name, class_score in item.get("raw_top", []):
+                                st.write(str(class_name) + ": " + str(round(class_score*100,1)) + "%")
                 if failures: st.warning("Einige Bereiche wurden übersprungen: "+"; ".join(failures))
             st.caption("Gespeicherte Korrekturen für identische Bildbereiche werden bei späteren Auswertungen automatisch als Kategorie übernommen. Das Modell selbst wird nicht neu trainiert.")
             with st.expander("KI-Bewertung korrigieren oder Fehler melden", expanded=False):
