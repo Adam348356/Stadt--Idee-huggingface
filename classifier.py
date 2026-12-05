@@ -114,7 +114,7 @@ def _white_canvas_sketch(crop_rgb: np.ndarray) -> Image.Image:
         + 0.587 * rgb[:, :, 1].astype(np.float32)
         + 0.114 * rgb[:, :, 2].astype(np.float32)
     )
-    ink = (luminance < 242) | (saturation > 38)
+    ink = (luminance < 250) | (saturation > 25)
     ys, xs = np.where(ink)
     if len(xs) == 0:
         raise ValueError("Auf dem weißen Zeichenhintergrund wurden keine Striche gefunden.")
@@ -123,18 +123,11 @@ def _white_canvas_sketch(crop_rgb: np.ndarray) -> Image.Image:
     y0, y1 = max(0, int(ys.min()) - 8), min(rgb.shape[0], int(ys.max()) + 9)
     cropped = rgb[y0:y1, x0:x1]
 
-    # Convert all visible strokes to consistent dark ink on white. Colored
-    # strokes are retained as ink, so traffic-light colors remain detectable.
-    crop_luma = (
-        0.299 * cropped[:, :, 0].astype(np.float32)
-        + 0.587 * cropped[:, :, 1].astype(np.float32)
-        + 0.114 * cropped[:, :, 2].astype(np.float32)
-    )
-    crop_sat = cropped.max(axis=2).astype(np.int16) - cropped.min(axis=2).astype(np.int16)
-    crop_ink = (crop_luma < 242) | (crop_sat > 38)
-    normalized = np.where(crop_ink, 0, 255).astype(np.uint8)
+    # Preserve the original stroke colors (especially traffic-light colors),
+    # while making every untouched canvas pixel pure white.
+    normalized = np.where(ink[y0:y1, x0:x1, None], cropped, 255).astype(np.uint8)
 
-    sketch = Image.fromarray(normalized, mode="L")
+    sketch = Image.fromarray(normalized, mode="RGB")
     # Keep the whole drawing visible; do not stretch a tall/narrow sketch.
     sketch = ImageOps.pad(
         sketch,
