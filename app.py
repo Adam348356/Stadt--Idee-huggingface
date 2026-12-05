@@ -963,13 +963,43 @@ if st.session_state.get("project_creation_dialog_open"):
         
         # Slide 3: drawing
         if slide == 2:
-            with st.container(border=True, key="drawing_panel"):
-                render_editor_step("02", "Deine Idee einzeichnen", "Markiere die Ergänzungen direkt im Foto.")
-                tool = st.selectbox("Zeichenwerkzeug", ["Stift","Marker","Linie","Rechteck","Kreis","Auswählen und anpassen"], key="new_editor_tool")
-                tool_map={"Stift":"freedraw","Marker":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle","Auswählen und anpassen":"transform"}
-                control_col,color_col=st.columns([1,2])
-                stroke=control_col.slider("Strichbreite",2,40,8,key="new_editor_stroke")
-                color=color_col.color_picker("Zeichenfarbe","#e53935",key="new_editor_color")
+            render_editor_step("02", "Deine Idee einzeichnen", "Markiere die Ergänzungen direkt im Foto. Wähle dein Werkzeug rechts neben der Zeichenfläche.")
+            tool_map={"Stift":"freedraw","Marker":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle","Auswählen":"transform"}
+            tool_icons={"Stift":"✏️","Marker":"🖍️","Linie":"／","Rechteck":"▭","Kreis":"◯","Auswählen":"↔"}
+            if "new_editor_tool" not in st.session_state:
+                st.session_state["new_editor_tool"]="Stift"
+            canvas_col, toolbar_col = st.columns([4.2,1.15], gap="medium")
+            with toolbar_col:
+                st.markdown("#### Werkzeuge")
+                for tool_name in tool_map:
+                    selected = st.session_state.get("new_editor_tool","Stift") == tool_name
+                    if st.button(f"{tool_icons[tool_name]}  {tool_name}", key=f"tool_pick_{tool_name}", use_container_width=True, type="primary" if selected else "secondary"):
+                        st.session_state["new_editor_tool"] = tool_name
+                        st.rerun()
+                st.divider()
+                stroke=st.slider("Strichbreite",2,40,8,key="new_editor_stroke")
+                color=st.color_picker("Farbe","#e53935",key="new_editor_color")
+                st.caption("Tipp: Mit „Rückgängig“ entfernst du den zuletzt gezeichneten Strich oder die letzte Form.")
+                if st.button("↶  Rückgängig",key="new_editor_eraser",use_container_width=True):
+                    drawing_data = canvas_result.json_data if canvas_result.json_data is not None else st.session_state.get("wizard_drawing_latest")
+                    drawing_data = dict(drawing_data or {"version":"4.4.0","objects":[]})
+                    drawing_objects = list(drawing_data.get("objects", []))
+                    if drawing_objects:
+                        drawing_objects.pop()
+                        drawing_data["objects"] = drawing_objects
+                        st.session_state["wizard_drawing_initial"] = drawing_data
+                        st.session_state["wizard_drawing_latest"] = drawing_data
+                        st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
+                        st.rerun()
+                    else:
+                        st.info("Es gibt noch nichts zum Rückgängigmachen.")
+                if st.button("⌫  Alles löschen",key="new_editor_reset",use_container_width=True):
+                    st.session_state["wizard_drawing_initial"] = {"version":"4.4.0","objects":[]}
+                    st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
+                    st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
+                    st.rerun()
+            with canvas_col:
+                tool=st.session_state.get("new_editor_tool","Stift")
                 canvas_color = color if tool != "Marker" else f"rgba({int(color[1:3],16)},{int(color[3:5],16)},{int(color[5:7],16)},0.38)"
                 canvas_key=sha256(uploaded).hexdigest()[:16]
                 drawing_key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}"
@@ -977,24 +1007,6 @@ if st.session_state.get("project_creation_dialog_open"):
                 canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
                 if canvas_result.json_data is not None:
                     st.session_state["wizard_drawing_latest"] = canvas_result.json_data
-                reset_col, undo_col, clear_col = st.columns([1,1,1])
-                with undo_col:
-                    if st.button("Radierer · letzte Markierung",key="new_editor_eraser",use_container_width=True):
-                        drawing_data = st.session_state.get("wizard_drawing_latest") or canvas_result.json_data or {"version":"4.4.0","objects":[]}
-                        drawing_data = dict(drawing_data)
-                        drawing_objects = list(drawing_data.get("objects", []))
-                        if drawing_objects:
-                            drawing_objects.pop()
-                            drawing_data["objects"] = drawing_objects
-                            st.session_state["wizard_drawing_initial"] = drawing_data
-                            st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
-                        st.rerun()
-                with clear_col:
-                    if st.button("Alles löschen",key="new_editor_reset",use_container_width=True):
-                        st.session_state["wizard_drawing_initial"] = None
-                        st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
-                        st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
-                        st.rerun()
             if canvas_result.image_data is not None:
                 canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
                 try:
