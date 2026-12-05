@@ -694,24 +694,101 @@ if st.query_params.get("projekt"):
 render_editor_page_header()
 
 # Manage projects submitted by the signed-in account.
-with st.expander("Meine eingereichten Projekte verwalten", expanded=False):
-    own_projects = load_projects(PROJECTS_DB, city=st.session_state.get("account_city", ""))
-    own_projects = [p for p in own_projects if str(p.get("author", "")).strip().lower() == str(st.session_state.get("account_username", "")).strip().lower()]
+own_projects = load_projects(PROJECTS_DB, city=st.session_state.get("account_city", ""))
+own_projects = [
+    project for project in own_projects
+    if str(project.get("author", "")).strip().lower()
+    == str(st.session_state.get("account_username", "")).strip().lower()
+]
+
+st.html("""
+<style>
+div[class*="st-key-toggle_project_management"] button,
+div[class*="st-key-delete_project_action_"] button {
+  background:linear-gradient(115deg,#075b3b 0%,#0b7044 58%,#168354 100%) !important;
+  color:#fff !important;border:1px solid rgba(255,255,255,.2) !important;
+  border-radius:14px !important;font-weight:750 !important;
+  box-shadow:0 7px 18px rgba(8,78,48,.16),inset 0 1px 0 rgba(255,255,255,.18) !important;
+  transition:transform .18s ease,box-shadow .18s ease,filter .18s ease !important;
+  min-height:2.8rem !important;
+}
+div[class*="st-key-toggle_project_management"] button:hover,
+div[class*="st-key-delete_project_action_"] button:hover {
+  filter:brightness(1.08) !important;transform:translateY(-1px) !important;
+  box-shadow:0 10px 22px rgba(8,78,48,.23) !important;
+}
+.project-management-card {
+  background:linear-gradient(135deg,#ffffff 0%,#f0f8f3 100%);
+  border:1px solid #d5e9dc;border-radius:16px;padding:1rem 1.1rem;
+  margin:.55rem 0;box-shadow:0 4px 14px rgba(8,78,48,.06);
+}
+.project-management-title {color:#075b3b;font-weight:750;font-size:1.02rem}
+.project-management-location {color:#62766a;font-size:.88rem;margin-top:.2rem}
+</style>
+""")
+
+if st.button(
+    "✦  Projekte verwalten",
+    key="toggle_project_management",
+    type="primary",
+    use_container_width=True,
+):
+    st.session_state["project_management_open"] = not st.session_state.get("project_management_open", False)
+    st.rerun()
+
+if st.session_state.get("project_management_open", False):
     if not own_projects:
-        st.caption("Du hast noch keine Projekte eingereicht.")
+        st.info("Du hast noch keine Projekte eingereicht.")
     else:
-        st.caption("Hier kannst du deine eigenen Projekte dauerhaft löschen.")
-        for p in own_projects:
-            with st.container(border=True):
-                st.markdown(f"**{escape(p['title'])}**")
-                st.caption(p.get("location") or "Ort nicht angegeben")
-                delete_confirm = st.checkbox("Dieses Projekt wirklich löschen", key="delete_confirm_" + p["id"])
-                if st.button("Projekt löschen", key="delete_project_" + p["id"], disabled=not delete_confirm):
-                    if delete_project(p["id"], st.session_state.get("account_username", ""), PROJECTS_DB):
-                        st.success("Projekt gelöscht.")
-                        st.rerun()
-                    else:
-                        st.error("Das Projekt konnte nicht gelöscht werden.")
+        st.caption("Hier findest du deine eingereichten Projekte. Du kannst jedes Projekt einzeln löschen.")
+        for project in own_projects:
+            with st.container():
+                st.markdown(
+                    f"<div class='project-management-card'>"
+                    f"<div class='project-management-title'>{escape(project['title'])}</div>"
+                    f"<div class='project-management-location'>{escape(project.get('location') or 'Ort nicht angegeben')}</div>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+                if st.button(
+                    "Projekt löschen",
+                    key="delete_project_action_" + project["id"],
+                    use_container_width=True,
+                    type="primary",
+                ):
+                    st.session_state["delete_project_confirm_id"] = project["id"]
+                    st.rerun()
+
+if st.session_state.get("project_delete_success"):
+    st.success("Das Projekt wurde erfolgreich gelöscht.")
+    st.session_state.pop("project_delete_success", None)
+
+pending_delete_id = st.session_state.get("delete_project_confirm_id")
+if pending_delete_id:
+    pending_project = next((p for p in own_projects if p["id"] == pending_delete_id), None)
+
+    @st.dialog("Projekt löschen", width="small")
+    def confirm_project_deletion():
+        st.markdown("Möchtest du dieses Projekt wirklich dauerhaft löschen?")
+        if pending_project:
+            st.markdown(f"**{escape(pending_project['title'])}**")
+        confirm_col, cancel_col = st.columns(2)
+        if confirm_col.button("Projekt endgültig löschen", key="confirm_project_delete_final", type="primary", use_container_width=True):
+            deleted = delete_project(
+                pending_delete_id,
+                st.session_state.get("account_username", ""),
+                PROJECTS_DB,
+            )
+            st.session_state.pop("delete_project_confirm_id", None)
+            if deleted:
+                st.session_state["project_delete_success"] = True
+                st.rerun()
+            st.error("Das Projekt konnte nicht gelöscht werden.")
+        if cancel_col.button("Abbrechen", key="cancel_project_delete_final", use_container_width=True):
+            st.session_state.pop("delete_project_confirm_id", None)
+            st.rerun()
+
+    confirm_project_deletion()
 
 st.markdown("### Projekt erstellen")
 if st.button("Projekt erstellen", key="launch_project_creation", use_container_width=True):
