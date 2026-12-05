@@ -97,8 +97,9 @@ def photo_canvas(
     width: int,
     drawing_mode: str,
     key: str,
+    initial_drawing: dict | None = None,
 ):
-    """Canvas using the same configuration as the working standalone example."""
+    """Canvas with persistent editable drawing objects."""
     return drawable_canvas.st_canvas(
         fill_color="rgba(255, 255, 255, 0.0)",
         stroke_width=stroke_width,
@@ -107,6 +108,7 @@ def photo_canvas(
         height=height,
         width=width,
         drawing_mode=drawing_mode,
+        initial_drawing=initial_drawing,
         return_image_data=True,
         key=key,
     )
@@ -532,23 +534,23 @@ if selected_page == "Stadtkarte":
 
         map_categories = {
             "Grün & Natur": {
-                "color": "#16A34A",
+                "color": "#00E676",
                 "objects": {"Bäume", "Beete", "Blumenbeete", "Grünflächen"},
             },
             "Aufenthalt": {
-                "color": "#F97316",
+                "color": "#FF6D00",
                 "objects": {"Bänke"},
             },
             "Verkehr": {
-                "color": "#2563EB",
-                "objects": {"Ampeln", "Fahrräder", "Verkehr"},
+                "color": "#00B0FF",
+                "objects": {"Ampeln", "Ampel", "Fahrräder", "Fahrrad", "Verkehr"},
             },
             "Stadtgestaltung": {
-                "color": "#9333EA",
+                "color": "#D500F9",
                 "objects": {"Straßenbeleuchtung", "Gebäude & Brücken", "Stadtinfrastruktur"},
             },
             "Gemischte Idee": {
-                "color": "#DC2626",
+                "color": "#FF1744",
                 "objects": set(),
             },
         }
@@ -561,15 +563,15 @@ if selected_page == "Stadtkarte":
             if matches:
                 category = matches[0]
                 return category, map_categories[category]["color"]
-            return "Andere Idee", "#64748b"
+            return "Andere Idee", "#FFEA00"
 
         legend_items = [
-            ("#16834a", "Grün & Natur"),
-            ("#d97706", "Aufenthalt"),
-            ("#64748b", "Verkehr"),
-            ("#7c3aed", "Stadtgestaltung"),
-            ("#0f766e", "Gemischte Idee"),
-            ("#475569", "Andere Idee"),
+            ("#00E676", "Grün & Natur"),
+            ("#FF6D00", "Aufenthalt"),
+            ("#00B0FF", "Verkehr"),
+            ("#D500F9", "Stadtgestaltung"),
+            ("#FF1744", "Gemischte Idee"),
+            ("#FFEA00", "Andere Idee"),
         ]
         st.html('<div class="city-map-legend">'+''.join(f'<span class="city-map-legend-item"><i style="background:{color}"></i>{label}</span>' for color,label in legend_items)+'</div>')
 
