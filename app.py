@@ -596,16 +596,29 @@ if selected_page == "Stadtkarte":
                     }
                 </style>
             """))
+            # Combine projects with identical coordinates into one clickable marker.
+            grouped_points = {}
             for point in mapped:
+                coordinate_key = (round(point["latitude"], 6), round(point["longitude"], 6))
+                grouped_points.setdefault(coordinate_key, []).append(point)
+
+            for coordinate_key, location_points in grouped_points.items():
+                project_ids = [str(point["id"]) for point in location_points]
+                marker_color = location_points[0]["color"] if len({p["color"] for p in location_points}) == 1 else "#0f766e"
+                marker_title = (
+                    f'{len(location_points)} Projekte an diesem Ort'
+                    if len(location_points) > 1
+                    else location_points[0]["title"]
+                )
                 folium.CircleMarker(
-                    location=[point["latitude"], point["longitude"]],
-                    radius=9,
-                    color=point["color"],
+                    location=[coordinate_key[0], coordinate_key[1]],
+                    radius=10 if len(location_points) > 1 else 9,
+                    color=marker_color,
                     fill=True,
-                    fill_color=point["color"],
-                    fill_opacity=0.88,
-                    tooltip=point["title"],
-                    popup=folium.Popup(point["id"], parse_html=False),
+                    fill_color=marker_color,
+                    fill_opacity=0.92,
+                    tooltip=marker_title,
+                    popup=folium.Popup("||".join(project_ids), parse_html=False),
                 ).add_to(city_map)
 
             map_result = st_folium(
@@ -615,38 +628,48 @@ if selected_page == "Stadtkarte":
                 returned_objects=["last_object_clicked_popup"],
                 key="city_projects_map",
             )
-            clicked_project_id = (map_result or {}).get("last_object_clicked_popup")
-            valid_project_ids = {point["id"] for point in mapped}
-            if clicked_project_id in valid_project_ids:
-                st.session_state["selected_map_project_id"] = clicked_project_id
+            clicked_popup = (map_result or {}).get("last_object_clicked_popup")
+            valid_project_ids = {str(project["id"]) for project in projects_for_map}
+            if clicked_popup:
+                clicked_ids = [
+                    project_id for project_id in str(clicked_popup).split("||")
+                    if project_id in valid_project_ids
+                ]
+                if clicked_ids:
+                    st.session_state["selected_map_project_ids"] = clicked_ids
 
-            selected_map_id = st.session_state.get("selected_map_project_id")
-            selected_map_project = next(
-                (project for project in projects_for_map if project["id"] == selected_map_id),
-                None,
-            )
-            if selected_map_project:
-                st.markdown("#### Ausgewähltes Projekt")
-                with st.container(border=True):
-                    image_col, details_col = st.columns([1, 2], vertical_alignment="center")
-                    with image_col:
-                        st.image(selected_map_project["edited_png"], use_container_width=True)
-                    with details_col:
-                        st.markdown(f'**{escape(selected_map_project["title"])}**')
-                        st.caption(selected_map_project.get("location") or "Ort nicht angegeben")
-                        st.write(selected_map_project["description"])
-                        st.caption(
-                            f'{selected_map_project["like_count"]} Unterstützungen · '
-                            f'{selected_map_project["comment_count"]} Kommentare'
-                        )
-                        if st.button(
-                            "Projekt öffnen",
-                            key="open_selected_map_project",
-                            use_container_width=True,
-                        ):
-                            st.query_params["projekt"] = selected_map_project["id"]
-                            st.session_state["main_navigation"] = "Start"
-                            st.rerun()
+            selected_map_ids = st.session_state.get("selected_map_project_ids", [])
+            selected_map_projects = [
+                project for project in projects_for_map
+                if str(project["id"]) in selected_map_ids
+            ]
+            if selected_map_projects:
+                st.markdown(
+                    "#### Projekte an diesem Ort"
+                    if len(selected_map_projects) > 1
+                    else "#### Ausgewähltes Projekt"
+                )
+                for project_index, selected_map_project in enumerate(selected_map_projects):
+                    with st.container(border=True):
+                        image_col, details_col = st.columns([1, 2], vertical_alignment="center")
+                        with image_col:
+                            st.image(selected_map_project["edited_png"], use_container_width=True)
+                        with details_col:
+                            st.markdown(f'**{escape(selected_map_project["title"])}**')
+                            st.caption(selected_map_project.get("location") or "Ort nicht angegeben")
+                            st.write(selected_map_project["description"])
+                            st.caption(
+                                f'{selected_map_project["like_count"]} Unterstützungen · '
+                                f'{selected_map_project["comment_count"]} Kommentare'
+                            )
+                            if st.button(
+                                "Projekt öffnen",
+                                key=f"open_selected_map_project_{selected_map_project['id']}",
+                                use_container_width=True,
+                            ):
+                                st.query_params["projekt"] = selected_map_project["id"]
+                                st.session_state["main_navigation"] = "Start"
+                                st.rerun()
             else:
                 st.caption("Klicke auf eine Projektmarkierung, um die zugehörige Idee hier anzuzeigen.")
         else:
