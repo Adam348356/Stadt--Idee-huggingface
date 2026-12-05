@@ -138,9 +138,15 @@ def _toggle_project_analysis(project_id: str) -> None:
 def _project_difference_text(project: dict) -> str:
     singular = {
         "Bäume": "Baum",
-        "Beete": "Beet",
-        "Fahrradständer": "Fahrradständer",
+        "Blumenbeete": "Blumenbeet",
+        "Grünflächen": "Grünfläche",
         "Bänke": "Bank",
+        "Ampeln": "Ampel",
+        "Straßenbeleuchtung": "Straßenleuchte",
+        "Fahrräder": "Fahrrad",
+        "Gebäude & Brücken": "Gebäude oder Brücke",
+        "Verkehr": "Verkehrselement",
+        "Stadtinfrastruktur": "Infrastrukturelement",
     }
     additions = []
     for label in EXPECTED_CLASSES:
@@ -839,11 +845,11 @@ if st.session_state.get("project_creation_dialog_open"):
                     for item in results:
                         st.image(item["classification_image"],caption=f'{item["number"]}. {item["label"]} · {item["confidence"]:.0%}',width=140)
                         st.caption(f'{item["position"]} · {item["size"]}')
-                        with st.expander("Top-Modellkategorien", expanded=False):
+                        with st.expander("Weitere passende Stadtkategorien", expanded=False):
                             for class_name, class_score in item.get("raw_top", []):
                                 st.write(str(class_name) + ": " + str(round(class_score*100,1)) + "%")
                 if failures: st.warning("Einige Bereiche wurden übersprungen: "+"; ".join(failures))
-            st.caption("Gespeicherte Korrekturen für identische Bildbereiche werden bei späteren Auswertungen automatisch als Kategorie übernommen. Das Modell selbst wird nicht neu trainiert.")
+            st.caption("Die KI berücksichtigt nur passende Stadt-Kategorien. Wenn keine davon ausreichend gut passt, wird das Objekt als „Nicht eindeutig erkannt“ markiert. Gespeicherte Korrekturen für identische Bildbereiche werden später übernommen.")
             with st.expander("KI-Bewertung korrigieren oder Fehler melden", expanded=False):
                 feedback_items = results
                 for feedback_item in feedback_items:
