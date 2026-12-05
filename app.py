@@ -626,22 +626,44 @@ if selected_page == "Stadtkarte":
 
             for coordinate_key, location_points in grouped_points.items():
                 project_ids = [str(point["id"]) for point in location_points]
-                marker_color = location_points[0]["color"] if len({p["color"] for p in location_points}) == 1 else "#0f766e"
+                distinct_colors = list(dict.fromkeys(point["color"] for point in location_points))
+                marker_color = distinct_colors[0]
                 marker_title = (
                     f'{len(location_points)} Projekte an diesem Ort'
                     if len(location_points) > 1
                     else location_points[0]["title"]
                 )
-                folium.CircleMarker(
-                    location=[coordinate_key[0], coordinate_key[1]],
-                    radius=10 if len(location_points) > 1 else 9,
-                    color=marker_color,
-                    fill=True,
-                    fill_color=marker_color,
-                    fill_opacity=0.92,
-                    tooltip=marker_title,
-                    popup=folium.Popup("||".join(project_ids), parse_html=False),
-                ).add_to(city_map)
+                if len(location_points) > 1 and len(distinct_colors) > 1:
+                    segments = ", ".join(
+                        f"{color} {index * 100 / len(distinct_colors):.1f}% {(index + 1) * 100 / len(distinct_colors):.1f}%"
+                        for index, color in enumerate(distinct_colors)
+                    )
+                    marker_icon = folium.DivIcon(
+                        icon_size=(28, 28),
+                        icon_anchor=(14, 14),
+                        html=(
+                            '<div style="width:25px;height:25px;border:3px solid white;'
+                            'border-radius:50%;box-shadow:0 1px 7px #222;'
+                            f'background:conic-gradient({segments});"></div>'
+                        ),
+                    )
+                    folium.Marker(
+                        location=[coordinate_key[0], coordinate_key[1]],
+                        icon=marker_icon,
+                        tooltip=marker_title,
+                        popup=folium.Popup("||".join(project_ids), parse_html=False),
+                    ).add_to(city_map)
+                else:
+                    folium.CircleMarker(
+                        location=[coordinate_key[0], coordinate_key[1]],
+                        radius=10 if len(location_points) > 1 else 9,
+                        color=marker_color,
+                        fill=True,
+                        fill_color=marker_color,
+                        fill_opacity=0.96,
+                        tooltip=marker_title,
+                        popup=folium.Popup("||".join(project_ids), parse_html=False),
+                    ).add_to(city_map)
 
             map_result = st_folium(
                 city_map,
@@ -943,18 +965,32 @@ if st.session_state.get("project_creation_dialog_open"):
         if slide == 2:
             with st.container(border=True, key="drawing_panel"):
                 render_editor_step("02", "Deine Idee einzeichnen", "Markiere die Ergänzungen direkt im Foto.")
-                tool = st.selectbox("Zeichenmodus", ["Freihand","Rechteck","Kreis","Auswählen und anpassen"], key="new_editor_tool")
-                tool_map={"Freihand":"freedraw","Rechteck":"rect","Kreis":"circle","Auswählen und anpassen":"transform"}
+                tool = st.selectbox("Zeichenwerkzeug", ["Stift","Marker","Linie","Rechteck","Kreis","Auswählen und anpassen"], key="new_editor_tool")
+                tool_map={"Stift":"freedraw","Marker":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle","Auswählen und anpassen":"transform"}
                 control_col,color_col=st.columns([1,2])
                 stroke=control_col.slider("Strichbreite",2,40,8,key="new_editor_stroke")
                 color=color_col.color_picker("Zeichenfarbe","#e53935",key="new_editor_color")
-                reset_left, reset_center, reset_right = st.columns([1,1,1])
-                with reset_center:
-                    if st.button("Zeichnung zurücksetzen",key="new_editor_reset",use_container_width=True):
-                        st.session_state["new_editor_reset_n"]=st.session_state.get("new_editor_reset_n",0)+1
+                canvas_color = color if tool != "Marker" else f"rgba({int(color[1:3],16)},{int(color[3:5],16)},{int(color[5:7],16)},0.38)"
+                reset_col, undo_col, clear_col = st.columns([1,1,1])
+                with undo_col:
+                    if st.button("Radierer · letzte Markierung",key="new_editor_eraser",use_container_width=True):
+                        drawing_data = canvas_result.json_data or {"version":"4.4.0","objects":[]}
+                        drawing_objects = list(drawing_data.get("objects", []))
+                        if drawing_objects:
+                            drawing_objects.pop()
+                            drawing_data["objects"] = drawing_objects
+                            st.session_state["wizard_drawing_initial"] = drawing_data
+                            st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
+                        st.rerun()
+                with clear_col:
+                    if st.button("Alles löschen",key="new_editor_reset",use_container_width=True):
+                        st.session_state["wizard_drawing_initial"] = None
+                        st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                         st.rerun()
                 canvas_key=sha256(uploaded).hexdigest()[:16]
-                canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}")
+                canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}",initial_drawing=st.session_state.get("wizard_drawing_initial"))
+                if canvas_result.json_data is not None:
+                    st.session_state["wizard_drawing_initial"] = canvas_result.json_data
             if canvas_result.image_data is not None:
                 canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
                 try:
@@ -1106,7 +1142,7 @@ if st.session_state.get("project_creation_dialog_open"):
                             st.success("Dein Vorschlag wurde gespeichert! Du kannst direkt ein weiteres Projekt erstellen.")
                             # Reset wizard data and bump uploader widget keys for a fresh project.
                             st.session_state["wizard_reset_n"] = st.session_state.get("wizard_reset_n", 0) + 1
-                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date"):
+                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial"):
                                 st.session_state.pop(state_key, None)
                             st.session_state["editor_slide"] = 1
                             st.rerun()
