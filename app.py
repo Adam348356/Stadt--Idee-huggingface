@@ -532,23 +532,23 @@ if selected_page == "Stadtkarte":
 
         map_categories = {
             "Grün & Natur": {
-                "color": "#16834a",
+                "color": "#16A34A",
                 "objects": {"Bäume", "Beete", "Blumenbeete", "Grünflächen"},
             },
             "Aufenthalt": {
-                "color": "#d97706",
+                "color": "#F97316",
                 "objects": {"Bänke"},
             },
             "Verkehr": {
-                "color": "#64748b",
+                "color": "#2563EB",
                 "objects": {"Ampeln", "Fahrräder", "Verkehr"},
             },
             "Stadtgestaltung": {
-                "color": "#7c3aed",
+                "color": "#9333EA",
                 "objects": {"Straßenbeleuchtung", "Gebäude & Brücken", "Stadtinfrastruktur"},
             },
             "Gemischte Idee": {
-                "color": "#0f766e",
+                "color": "#DC2626",
                 "objects": set(),
             },
         }
@@ -755,6 +755,8 @@ if st.button(
     use_container_width=True,
 ):
     st.session_state["project_management_open"] = not st.session_state.get("project_management_open", False)
+    # Never reopen a previously dismissed creation wizard when managing projects.
+    st.session_state["project_creation_dialog_open"] = False
     st.rerun()
 
 if st.session_state.get("project_management_open", False):
@@ -813,6 +815,7 @@ if pending_delete_id:
 
 st.markdown("### Projekt erstellen")
 if st.button("Projekt erstellen", key="launch_project_creation", use_container_width=True):
+    st.session_state["project_management_open"] = False
     st.session_state["project_creation_dialog_open"] = True
 
 if st.session_state.get("project_creation_dialog_open"):
