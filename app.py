@@ -668,7 +668,8 @@ if selected_page == "Stadtkarte":
                                 use_container_width=True,
                             ):
                                 st.query_params["projekt"] = selected_map_project["id"]
-                                st.session_state["main_navigation"] = "Start"
+                                # The query parameter is handled before the sidebar radio is created.
+                                # Do not mutate its session-state key after the widget exists.
                                 st.rerun()
             else:
                 st.caption("Klicke auf eine Projektmarkierung, um die zugehörige Idee hier anzuzeigen.")
