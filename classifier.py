@@ -1,78 +1,135 @@
-"""Hugging Face QuickDraw sketch classification for the city app."""
+"""City-focused classification for hand-drawn urban-design sketches."""
 from __future__ import annotations
+
 import os
 import numpy as np
 from PIL import Image, ImageOps
 
-EXPECTED_CLASSES = ("Bäume", "Beete", "Fahrradständer", "Bänke")
-LABEL_TRANSLATIONS = {"flower": "Blume", "flower with stem": "Blume", "rose": "Blume", "tulip": "Blume", "daisy": "Blume", "sunflower": "Blume", "orchid": "Blume", "lily": "Blume", "asparagus": "Pflanze", "cactus": "Pflanze", "mushroom": "Pilz", "tree": "Baum", "bench": "Bank", "bicycle": "Fahrrad", "car": "Auto", "bird": "Vogel", "house": "Haus", "umbrella": "Regenschirm"}
-HUGGINGFACE_MODEL_ID = "kmewhort/beit-sketch-classifier"
-CLASS_MAP = {"tree": "Bäume", "bench": "Bänke", "bicycle": "Fahrradständer", "flower": "Beete", "flower with stem": "Beete"}
+# Only these city-relevant categories may be returned by the app.
+EXPECTED_CLASSES = (
+    "Bäume",
+    "Blumenbeete",
+    "Grünflächen",
+    "Bänke",
+    "Ampeln",
+    "Straßenbeleuchtung",
+    "Fahrräder",
+    "Gebäude & Brücken",
+    "Verkehr",
+    "Stadtinfrastruktur",
+)
+UNKNOWN_LABEL = "Nicht eindeutig erkannt"
+
+# A sketch model trained on the TU-Berlin sketch dataset. Its broad label space
+# is filtered through CITY_CLASS_MAP below, so unrelated classes (e.g. keyboard)
+# can never become user-facing predictions.
+HUGGINGFACE_MODEL_ID = "kmewhort/resnet34-sketch-classifier"
+
+CITY_CLASS_MAP = {
+    "tree": "Bäume",
+    "palm tree": "Bäume",
+    "flower with stem": "Blumenbeete",
+    "potted plant": "Blumenbeete",
+    "bush": "Grünflächen",
+    "cactus": "Grünflächen",
+    "leaf": "Grünflächen",
+    "bench": "Bänke",
+    "traffic light": "Ampeln",
+    "streetlight": "Straßenbeleuchtung",
+    "bicycle": "Fahrräder",
+    "bridge": "Gebäude & Brücken",
+    "house": "Gebäude & Brücken",
+    "church": "Gebäude & Brücken",
+    "skyscraper": "Gebäude & Brücken",
+    "bus": "Verkehr",
+    "car (sedan)": "Verkehr",
+    "motorbike": "Verkehr",
+    "pickup truck": "Verkehr",
+    "race car": "Verkehr",
+    "suv": "Verkehr",
+    "truck": "Verkehr",
+    "train": "Verkehr",
+    "van": "Verkehr",
+    "fire hydrant": "Stadtinfrastruktur",
+    "mailbox": "Stadtinfrastruktur",
+    "parking meter": "Stadtinfrastruktur",
+}
+
+# Reject weak matches instead of forcing every doodle into an unrelated city class.
+MIN_CITY_CATEGORY_SCORE = 0.10
+MIN_TOTAL_CITY_SCORE = 0.16
+
 
 def read_labels(path=None):
+    """Return the app's supported urban categories."""
     return list(EXPECTED_CLASSES)
+
 
 def load_model(model_id: str = HUGGINGFACE_MODEL_ID):
     os.environ.setdefault("USE_TF", "0")
     from transformers import AutoImageProcessor, AutoModelForImageClassification
+
     processor = AutoImageProcessor.from_pretrained(model_id)
     model = AutoModelForImageClassification.from_pretrained(model_id)
     model.eval()
     return processor, model
 
+
 def _canonicalize_sketch(crop_rgb: np.ndarray) -> Image.Image:
-    """Convert colored strokes to a centered QuickDraw-like monochrome sketch."""
+    """Convert colored strokes to a centered monochrome sketch."""
     rgb = np.asarray(crop_rgb[:, :, :3], dtype=np.uint8)
     gray = Image.fromarray(rgb, mode="RGB").convert("L")
-    # Use a fixed threshold so the colored drawing becomes black ink.
-    gray = gray.point(lambda p: 0 if p < 220 else 255, mode="L")
+    gray = gray.point(lambda pixel: 0 if pixel < 220 else 255, mode="L")
     arr = np.asarray(gray)
     ink = arr < 128
     ys, xs = np.where(ink)
     if len(xs):
-        # Remove excess crop whitespace, then add a consistent border.
-        x0, x1 = max(0, xs.min()-3), min(arr.shape[1], xs.max()+4)
-        y0, y1 = max(0, ys.min()-3), min(arr.shape[0], ys.max()+4)
+        x0, x1 = max(0, xs.min() - 3), min(arr.shape[1], xs.max() + 4)
+        y0, y1 = max(0, ys.min() - 3), min(arr.shape[0], ys.max() + 4)
         arr = arr[y0:y1, x0:x1]
     image = Image.fromarray(arr, mode="L")
     image = ImageOps.pad(image, (224, 224), color=255, centering=(0.5, 0.5))
-    # Add a white border around the object to reduce edge-clipping sensitivity.
     image = ImageOps.expand(image, border=16, fill=255).resize((224, 224))
     return image.convert("RGB")
 
+
 def classify_crop(model, crop_rgb: np.ndarray, labels=None):
+    """Classify a sketch only into supported city categories."""
     if crop_rgb.size == 0 or crop_rgb.shape[0] < 8 or crop_rgb.shape[1] < 8:
         raise ValueError("Der erkannte Ausschnitt ist zu klein.")
+
     processor, network = model
     image = _canonicalize_sketch(crop_rgb)
     inputs = processor(images=image, return_tensors="pt")
+
     import torch
+
     with torch.inference_mode():
         logits = network(**inputs).logits[0]
         probabilities = torch.softmax(logits, dim=-1)
-    if probabilities.numel() != len(network.config.id2label):
+
+    id2label = network.config.id2label
+    if probabilities.numel() != len(id2label):
         raise ValueError("Das Hugging-Face-Modell liefert unerwartete Ausgaben.")
     if not torch.isfinite(probabilities).all():
         raise ValueError("Das Modell hat ungültige Konfidenzwerte geliefert.")
-    raw_predictions = [(str(network.config.id2label.get(i, network.config.id2label.get(str(i), "unknown"))), float(probabilities[i].item())) for i in range(probabilities.numel())]
-    raw_predictions.sort(key=lambda pair: pair[1], reverse=True)
-    def broad_category(name):
-        key = name.strip().lower()
-        if key in LABEL_TRANSLATIONS:
-            return LABEL_TRANSLATIONS[key]
-        # Consolidate botanical subtypes into broad plant categories.
-        if any(term in key for term in ("flower", "blossom", "rose", "tulip", "daisy", "sunflower", "orchid", "lily")):
-            return "Blume"
-        if any(term in key for term in ("plant", "asparagus", "cactus", "fern", "leaf", "vegetable", "grass", "bush")):
-            return "Pflanze"
-        return key.replace("_", " ").capitalize()
-    # Aggregate probabilities by broad label so fine-grained model classes become useful general concepts.
-    grouped = {}
-    for raw_name, score in raw_predictions:
-        category = broad_category(raw_name)
-        grouped[category] = grouped.get(category, 0.0) + score
-    grouped_top = sorted(grouped.items(), key=lambda pair: pair[1], reverse=True)
-    label, confidence = grouped_top[0]
-    raw_top = grouped_top[:8]
-    scores = dict(raw_top)
-    return label, confidence, scores, raw_top
+
+    grouped: dict[str, float] = {}
+    for index, probability in enumerate(probabilities):
+        raw_name = str(id2label.get(index, id2label.get(str(index), "unknown"))).strip().lower()
+        city_category = CITY_CLASS_MAP.get(raw_name)
+        if city_category:
+            grouped[city_category] = grouped.get(city_category, 0.0) + float(probability.item())
+
+    ranked_city_categories = sorted(grouped.items(), key=lambda pair: pair[1], reverse=True)
+    total_city_score = sum(grouped.values())
+
+    if not ranked_city_categories:
+        return UNKNOWN_LABEL, 0.0, {}, []
+
+    label, confidence = ranked_city_categories[0]
+    if confidence < MIN_CITY_CATEGORY_SCORE or total_city_score < MIN_TOTAL_CITY_SCORE:
+        return UNKNOWN_LABEL, confidence, dict(ranked_city_categories), ranked_city_categories[:5]
+
+    # The detail view also shows only city-relevant categories, never unrelated labels.
+    return label, confidence, dict(ranked_city_categories), ranked_city_categories[:5]
