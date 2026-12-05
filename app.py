@@ -565,6 +565,18 @@ if selected_page == "Stadtkarte":
                 tiles="OpenStreetMap",
                 control_scale=True,
             )
+            # Keep the previous restrained, mostly monochrome map appearance.
+            # The CSS is injected into Folium's own document because the map
+            # is rendered inside an iframe.
+            from branca.element import Element
+            city_map.get_root().header.add_child(Element("""
+                <style>
+                    .leaflet-tile-pane .leaflet-tile {
+                        filter: grayscale(0.82) saturate(0.30)
+                                contrast(0.92) brightness(1.04);
+                    }
+                </style>
+            """))
             for point in mapped:
                 folium.CircleMarker(
                     location=[point["latitude"], point["longitude"]],
