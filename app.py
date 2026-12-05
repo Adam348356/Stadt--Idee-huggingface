@@ -578,15 +578,24 @@ if selected_page == "Stadtkarte":
                     unmapped.append(project)
 
         if city_coordinates:
-            # CartoDB Positron is a deliberately quiet, light-grey basemap.
-            # Unlike filtering colorful OSM tiles, the source tiles themselves
-            # use a restrained palette so colored project markers stand out.
+            # Restore the original OpenStreetMap basemap and its restrained
+            # grayscale treatment. The CSS is injected into Folium's iframe;
+            # filtering the whole tile pane preserves the original map style.
             city_map = folium.Map(
                 location=city_coordinates,
                 zoom_start=13,
-                tiles="CartoDB positron",
+                tiles="OpenStreetMap",
                 control_scale=True,
             )
+            from branca.element import Element
+            city_map.get_root().header.add_child(Element("""
+                <style>
+                    .leaflet-tile-pane {
+                        filter: grayscale(0.75) saturate(0.35)
+                                contrast(0.90) brightness(1.04);
+                    }
+                </style>
+            """))
             for point in mapped:
                 folium.CircleMarker(
                     location=[point["latitude"], point["longitude"]],
