@@ -969,6 +969,17 @@ if st.session_state.get("project_creation_dialog_open"):
             if "new_editor_tool" not in st.session_state:
                 st.session_state["new_editor_tool"]="Stift"
             canvas_col, toolbar_col = st.columns([4.2,1.15], gap="medium")
+            tool=st.session_state.get("new_editor_tool","Stift")
+            canvas_key=sha256(uploaded).hexdigest()[:16]
+            drawing_key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}"
+            pending_drawing=st.session_state.pop("wizard_drawing_initial", None)
+            canvas_color = st.session_state.get("new_editor_color","#e53935")
+            if tool == "Marker":
+                canvas_color = f"rgba({int(canvas_color[1:3],16)},{int(canvas_color[3:5],16)},{int(canvas_color[5:7],16)},0.38)"
+            with canvas_col:
+                canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=st.session_state.get("new_editor_stroke",8),stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
+                if canvas_result.json_data is not None:
+                    st.session_state["wizard_drawing_latest"] = canvas_result.json_data
             with toolbar_col:
                 st.markdown("#### Werkzeuge")
                 for tool_name in tool_map:
@@ -998,15 +1009,6 @@ if st.session_state.get("project_creation_dialog_open"):
                     st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
                     st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                     st.rerun()
-            with canvas_col:
-                tool=st.session_state.get("new_editor_tool","Stift")
-                canvas_color = color if tool != "Marker" else f"rgba({int(color[1:3],16)},{int(color[3:5],16)},{int(color[5:7],16)},0.38)"
-                canvas_key=sha256(uploaded).hexdigest()[:16]
-                drawing_key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}"
-                pending_drawing=st.session_state.pop("wizard_drawing_initial", None)
-                canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
-                if canvas_result.json_data is not None:
-                    st.session_state["wizard_drawing_latest"] = canvas_result.json_data
             if canvas_result.image_data is not None:
                 canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
                 try:
