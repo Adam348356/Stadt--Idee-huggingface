@@ -511,10 +511,26 @@ if selected_page == "Stadtkarte":
         st.caption("Wähle eine Markierung aus. Das zugehörige Projekt erscheint anschließend unter der Karte.")
 
         map_categories = {
-            "Grün & Natur": {"color": "#23834b", "objects": {"Bäume", "Beete", "Blumenbeete", "Grünflächen"}},
-            "Mobilität": {"color": "#2878c7", "objects": {"Fahrradständer", "Fahrräder"}},
-            "Aufenthalt": {"color": "#e39a24", "objects": {"Bänke"}},
-            "Gemischte Idee": {"color": "#8855bb", "objects": set()},
+            "Grün & Natur": {
+                "color": "#16834a",
+                "objects": {"Bäume", "Beete", "Blumenbeete", "Grünflächen"},
+            },
+            "Aufenthalt": {
+                "color": "#d97706",
+                "objects": {"Bänke"},
+            },
+            "Verkehr": {
+                "color": "#64748b",
+                "objects": {"Ampeln", "Fahrräder", "Verkehr"},
+            },
+            "Stadtgestaltung": {
+                "color": "#7c3aed",
+                "objects": {"Straßenbeleuchtung", "Gebäude & Brücken", "Stadtinfrastruktur"},
+            },
+            "Gemischte Idee": {
+                "color": "#0f766e",
+                "objects": set(),
+            },
         }
 
         def categorize_project(project):
@@ -528,9 +544,12 @@ if selected_page == "Stadtkarte":
             return "Andere Idee", "#64748b"
 
         legend_items = [
-            ("#23834b", "Grün & Natur"), ("#2878c7", "Mobilität"),
-            ("#e39a24", "Aufenthalt"), ("#8855bb", "Gemischte Idee"),
-            ("#64748b", "Andere Idee"),
+            ("#16834a", "Grün & Natur"),
+            ("#d97706", "Aufenthalt"),
+            ("#64748b", "Verkehr"),
+            ("#7c3aed", "Stadtgestaltung"),
+            ("#0f766e", "Gemischte Idee"),
+            ("#475569", "Andere Idee"),
         ]
         st.html('<div class="city-map-legend">'+''.join(f'<span class="city-map-legend-item"><i style="background:{color}"></i>{label}</span>' for color,label in legend_items)+'</div>')
 
@@ -559,24 +578,15 @@ if selected_page == "Stadtkarte":
                     unmapped.append(project)
 
         if city_coordinates:
+            # CartoDB Positron is a deliberately quiet, light-grey basemap.
+            # Unlike filtering colorful OSM tiles, the source tiles themselves
+            # use a restrained palette so colored project markers stand out.
             city_map = folium.Map(
                 location=city_coordinates,
                 zoom_start=13,
-                tiles="OpenStreetMap",
+                tiles="CartoDB positron",
                 control_scale=True,
             )
-            # Keep the previous restrained, mostly monochrome map appearance.
-            # The CSS is injected into Folium's own document because the map
-            # is rendered inside an iframe.
-            from branca.element import Element
-            city_map.get_root().header.add_child(Element("""
-                <style>
-                    .leaflet-tile-pane .leaflet-tile {
-                        filter: grayscale(0.82) saturate(0.30)
-                                contrast(0.92) brightness(1.04);
-                    }
-                </style>
-            """))
             for point in mapped:
                 folium.CircleMarker(
                     location=[point["latitude"], point["longitude"]],
