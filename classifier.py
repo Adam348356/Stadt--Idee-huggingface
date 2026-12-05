@@ -1,4 +1,4 @@
-"""Zero-shot city-sketch classifier using Google's SigLIP 2.
+"""Zero-shot city-sketch classifier using Google's SigLIP.
 
 The classifier is designed for digital line drawings on a plain white canvas.
 It compares the drawing with a fixed set of city-planning concepts instead of
@@ -23,7 +23,7 @@ EXPECTED_CLASSES = (
     "Stadtinfrastruktur",
 )
 UNKNOWN_LABEL = "Nicht eindeutig erkannt"
-HUGGINGFACE_MODEL_ID = "google/siglip2-base-patch16-224"
+HUGGINGFACE_MODEL_ID = "google/siglip-base-patch16-224"
 
 # English prompts are intentional: the pretrained image-text model was trained
 # predominantly on English image/text pairs. Each prompt describes a digital
@@ -88,14 +88,14 @@ def read_labels(path=None):
 def load_model(model_id: str = HUGGINGFACE_MODEL_ID):
     os.environ.setdefault("USE_TF", "0")
     import torch
-    from transformers import AutoProcessor, Siglip2Model
+    from transformers import AutoProcessor, SiglipModel
 
     # Load the contrastive image-text model explicitly. AutoModel can resolve
     # to an image-classification head for cached/older model configurations,
     # whose ImageClassifierOutput has no logits_per_image attribute.
     torch.set_num_threads(2)
     processor = AutoProcessor.from_pretrained(model_id)
-    model = Siglip2Model.from_pretrained(model_id, low_cpu_mem_usage=True)
+    model = SiglipModel.from_pretrained(model_id, low_cpu_mem_usage=True)
     model.eval()
     return processor, model
 
@@ -163,7 +163,7 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
 
     with torch.inference_mode():
         outputs = network(**inputs, return_loss=False, return_dict=True)
-        # SigLIP2's contrastive model returns image/text similarity logits.
+        # SigLIP's contrastive model returns image/text similarity logits.
         # Fail with a clear message if a different model head was loaded.
         logits_per_image = getattr(outputs, "logits_per_image", None)
         if logits_per_image is None:
