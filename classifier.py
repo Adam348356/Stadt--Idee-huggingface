@@ -1,4 +1,4 @@
-"""Zero-shot city-sketch classifier using Google's SigLIP.
+"""Zero-shot city-sketch classifier using OpenAI CLIP.
 
 The classifier is designed for digital line drawings on a plain white canvas.
 It compares the drawing with a fixed set of city-planning concepts instead of
@@ -23,7 +23,7 @@ EXPECTED_CLASSES = (
     "Stadtinfrastruktur",
 )
 UNKNOWN_LABEL = "Nicht eindeutig erkannt"
-HUGGINGFACE_MODEL_ID = "google/siglip-base-patch16-224"
+HUGGINGFACE_MODEL_ID = "openai/clip-vit-base-patch32"
 
 # English prompts are intentional: the pretrained image-text model was trained
 # predominantly on English image/text pairs. Each prompt describes a digital
@@ -77,8 +77,8 @@ NEGATIVE_PROMPTS = [
     "a computer keyboard or electronic device drawn on a plain white background",
     "an abstract doodle with no recognizable urban object",
 ]
-MIN_CITY_SCORE = 0.30
-MIN_SCORE_MARGIN = 0.035
+MIN_CITY_SCORE = 0.12
+MIN_SCORE_MARGIN = 0.025
 
 
 def read_labels(path=None):
@@ -88,14 +88,13 @@ def read_labels(path=None):
 def load_model(model_id: str = HUGGINGFACE_MODEL_ID):
     os.environ.setdefault("USE_TF", "0")
     import torch
-    from transformers import AutoProcessor, SiglipModel
+    from transformers import CLIPModel, CLIPProcessor
 
-    # Load the contrastive image-text model explicitly. AutoModel can resolve
-    # to an image-classification head for cached/older model configurations,
-    # whose ImageClassifierOutput has no logits_per_image attribute.
+    # CLIP uses its own BPE tokenizer and does not require SentencePiece.
+    # Load the exact architecture matching the OpenAI checkpoint.
     torch.set_num_threads(2)
-    processor = AutoProcessor.from_pretrained(model_id)
-    model = SiglipModel.from_pretrained(model_id, low_cpu_mem_usage=True)
+    processor = CLIPProcessor.from_pretrained(model_id)
+    model = CLIPModel.from_pretrained(model_id, low_cpu_mem_usage=True)
     model.eval()
     return processor, model
 
@@ -163,24 +162,32 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
 
     with torch.inference_mode():
         outputs = network(**inputs, return_loss=False, return_dict=True)
-        # SigLIP's contrastive model returns image/text similarity logits.
-        # Fail with a clear message if a different model head was loaded.
+        # CLIP returns scaled image/text similarity logits.
         logits_per_image = getattr(outputs, "logits_per_image", None)
         if logits_per_image is None:
             raise RuntimeError(
-                "Das geladene Modell liefert keine Bild-Text-Ähnlichkeiten. "
-                "Bitte die Modellversion neu laden."
+                "Das CLIP-Modell liefert keine Bild-Text-Ähnlichkeiten."
             )
-        similarities = torch.sigmoid(logits_per_image[0]).cpu().numpy()
+        similarities = logits_per_image[0].float()
 
-    category_scores = {}
+    # Average the prompt variants per category, then normalize across all
+    # city categories and the explicit "other / unrelated" concept.
+    category_logits = []
     cursor = 0
-    for name, prompt_set in zip(category_names, prompt_sets):
+    for prompt_set in prompt_sets:
         scores = similarities[cursor : cursor + len(prompt_set)]
         cursor += len(prompt_set)
-        category_scores[name] = float(np.mean(scores))
+        category_logits.append(scores.mean())
 
-    negative_score = float(np.mean(similarities[cursor:]))
+    negative_logits = similarities[cursor:].mean()
+    all_logits = torch.stack(category_logits + [negative_logits])
+    probabilities = torch.softmax(all_logits, dim=0).cpu().numpy()
+
+    category_scores = {
+        name: float(probabilities[index])
+        for index, name in enumerate(category_names)
+    }
+    negative_score = float(probabilities[-1])
     ranked = sorted(category_scores.items(), key=lambda item: item[1], reverse=True)
     best_label, best_score = ranked[0]
     second_score = ranked[1][1] if len(ranked) > 1 else 0.0
