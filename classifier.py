@@ -88,12 +88,14 @@ def read_labels(path=None):
 def load_model(model_id: str = HUGGINGFACE_MODEL_ID):
     os.environ.setdefault("USE_TF", "0")
     import torch
-    from transformers import AutoModel, AutoProcessor
+    from transformers import AutoProcessor, Siglip2Model
 
-    # Keep CPU inference responsive on small Streamlit instances.
+    # Load the contrastive image-text model explicitly. AutoModel can resolve
+    # to an image-classification head for cached/older model configurations,
+    # whose ImageClassifierOutput has no logits_per_image attribute.
     torch.set_num_threads(2)
     processor = AutoProcessor.from_pretrained(model_id)
-    model = AutoModel.from_pretrained(model_id, low_cpu_mem_usage=True)
+    model = Siglip2Model.from_pretrained(model_id, low_cpu_mem_usage=True)
     model.eval()
     return processor, model
 
@@ -160,10 +162,16 @@ def classify_crop(model, crop_rgb: np.ndarray, labels=None):
     )
 
     with torch.inference_mode():
-        outputs = network(**inputs)
-        # SigLIP uses independent image/text similarity logits, not softmax
-        # across classes. Sigmoid scores therefore remain comparable per prompt.
-        similarities = torch.sigmoid(outputs.logits_per_image[0]).cpu().numpy()
+        outputs = network(**inputs, return_loss=False, return_dict=True)
+        # SigLIP2's contrastive model returns image/text similarity logits.
+        # Fail with a clear message if a different model head was loaded.
+        logits_per_image = getattr(outputs, "logits_per_image", None)
+        if logits_per_image is None:
+            raise RuntimeError(
+                "Das geladene Modell liefert keine Bild-Text-Ähnlichkeiten. "
+                "Bitte die Modellversion neu laden."
+            )
+        similarities = torch.sigmoid(logits_per_image[0]).cpu().numpy()
 
     category_scores = {}
     cursor = 0
