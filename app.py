@@ -971,10 +971,17 @@ if st.session_state.get("project_creation_dialog_open"):
                 stroke=control_col.slider("Strichbreite",2,40,8,key="new_editor_stroke")
                 color=color_col.color_picker("Zeichenfarbe","#e53935",key="new_editor_color")
                 canvas_color = color if tool != "Marker" else f"rgba({int(color[1:3],16)},{int(color[3:5],16)},{int(color[5:7],16)},0.38)"
+                canvas_key=sha256(uploaded).hexdigest()[:16]
+                drawing_key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}"
+                pending_drawing=st.session_state.pop("wizard_drawing_initial", None)
+                canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
+                if canvas_result.json_data is not None:
+                    st.session_state["wizard_drawing_latest"] = canvas_result.json_data
                 reset_col, undo_col, clear_col = st.columns([1,1,1])
                 with undo_col:
                     if st.button("Radierer · letzte Markierung",key="new_editor_eraser",use_container_width=True):
-                        drawing_data = canvas_result.json_data or {"version":"4.4.0","objects":[]}
+                        drawing_data = st.session_state.get("wizard_drawing_latest") or canvas_result.json_data or {"version":"4.4.0","objects":[]}
+                        drawing_data = dict(drawing_data)
                         drawing_objects = list(drawing_data.get("objects", []))
                         if drawing_objects:
                             drawing_objects.pop()
@@ -985,12 +992,9 @@ if st.session_state.get("project_creation_dialog_open"):
                 with clear_col:
                     if st.button("Alles löschen",key="new_editor_reset",use_container_width=True):
                         st.session_state["wizard_drawing_initial"] = None
+                        st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
                         st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                         st.rerun()
-                canvas_key=sha256(uploaded).hexdigest()[:16]
-                canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=stroke,stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}",initial_drawing=st.session_state.get("wizard_drawing_initial"))
-                if canvas_result.json_data is not None:
-                    st.session_state["wizard_drawing_initial"] = canvas_result.json_data
             if canvas_result.image_data is not None:
                 canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
                 try:
@@ -1142,7 +1146,7 @@ if st.session_state.get("project_creation_dialog_open"):
                             st.success("Dein Vorschlag wurde gespeichert! Du kannst direkt ein weiteres Projekt erstellen.")
                             # Reset wizard data and bump uploader widget keys for a fresh project.
                             st.session_state["wizard_reset_n"] = st.session_state.get("wizard_reset_n", 0) + 1
-                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial"):
+                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial", "wizard_drawing_latest"):
                                 st.session_state.pop(state_key, None)
                             st.session_state["editor_slide"] = 1
                             st.rerun()
