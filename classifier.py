@@ -1,11 +1,15 @@
-"""City-focused classification for hand-drawn urban-design sketches."""
+"""Zero-shot city-sketch classifier using Google's SigLIP 2.
+
+The classifier is designed for digital line drawings on a plain white canvas.
+It compares the drawing with a fixed set of city-planning concepts instead of
+forcing it into unrelated classes from a generic sketch dataset.
+"""
 from __future__ import annotations
 
 import os
 import numpy as np
 from PIL import Image, ImageOps
 
-# Only these city-relevant categories may be returned by the app.
 EXPECTED_CLASSES = (
     "Bäume",
     "Blumenbeete",
@@ -19,117 +23,170 @@ EXPECTED_CLASSES = (
     "Stadtinfrastruktur",
 )
 UNKNOWN_LABEL = "Nicht eindeutig erkannt"
+HUGGINGFACE_MODEL_ID = "google/siglip2-base-patch16-224"
 
-# A sketch model trained on the TU-Berlin sketch dataset. Its broad label space
-# is filtered through CITY_CLASS_MAP below, so unrelated classes (e.g. keyboard)
-# can never become user-facing predictions.
-HUGGINGFACE_MODEL_ID = "kmewhort/resnet34-sketch-classifier"
-
-CITY_CLASS_MAP = {
-    "tree": "Bäume",
-    "palm tree": "Bäume",
-    "flower with stem": "Blumenbeete",
-    "potted plant": "Blumenbeete",
-    "bush": "Grünflächen",
-    "cactus": "Grünflächen",
-    "leaf": "Grünflächen",
-    "bench": "Bänke",
-    "traffic light": "Ampeln",
-    "streetlight": "Straßenbeleuchtung",
-    "bicycle": "Fahrräder",
-    "bridge": "Gebäude & Brücken",
-    "house": "Gebäude & Brücken",
-    "church": "Gebäude & Brücken",
-    "skyscraper": "Gebäude & Brücken",
-    "bus": "Verkehr",
-    "car (sedan)": "Verkehr",
-    "motorbike": "Verkehr",
-    "pickup truck": "Verkehr",
-    "race car": "Verkehr",
-    "suv": "Verkehr",
-    "truck": "Verkehr",
-    "train": "Verkehr",
-    "van": "Verkehr",
-    "fire hydrant": "Stadtinfrastruktur",
-    "mailbox": "Stadtinfrastruktur",
-    "parking meter": "Stadtinfrastruktur",
+# English prompts are intentional: the pretrained image-text model was trained
+# predominantly on English image/text pairs. Each prompt describes a digital
+# sketch, not a photograph.
+CATEGORY_PROMPTS = {
+    "Bäume": [
+        "a simple digital line drawing of a tree on a plain white background",
+        "a black outline sketch of a tree, drawn with a computer on a white canvas",
+    ],
+    "Blumenbeete": [
+        "a simple digital line drawing of a flower bed with flowers on a plain white background",
+        "a black outline sketch of flowers planted in a garden bed, on a white canvas",
+    ],
+    "Grünflächen": [
+        "a simple digital line drawing of a park lawn, bushes and plants on a plain white background",
+        "a black outline sketch of a green public space with shrubs, on a white canvas",
+    ],
+    "Bänke": [
+        "a simple digital line drawing of a public park bench on a plain white background",
+        "a black outline sketch of a street bench, drawn on a white computer canvas",
+    ],
+    "Ampeln": [
+        "a simple digital line drawing of a traffic light with red yellow green lights on a plain white background",
+        "a black outline sketch of a pedestrian or street traffic signal on a white canvas",
+    ],
+    "Straßenbeleuchtung": [
+        "a simple digital line drawing of a street lamp on a plain white background",
+        "a black outline sketch of a public street light, drawn on a white computer canvas",
+    ],
+    "Fahrräder": [
+        "a simple digital line drawing of a bicycle on a plain white background",
+        "a black outline sketch of a bicycle, drawn on a white computer canvas",
+    ],
+    "Gebäude & Brücken": [
+        "a simple digital line drawing of a building or house on a plain white background",
+        "a black outline sketch of a bridge or urban building on a white canvas",
+    ],
+    "Verkehr": [
+        "a simple digital line drawing of a car, bus or train on a plain white background",
+        "a black outline sketch of a vehicle in a city, drawn on a white computer canvas",
+    ],
+    "Stadtinfrastruktur": [
+        "a simple digital line drawing of a public trash bin, mailbox or hydrant on a plain white background",
+        "a black outline sketch of street furniture or public infrastructure on a white canvas",
+    ],
 }
 
-# Reject weak matches instead of forcing every doodle into an unrelated city class.
-MIN_CITY_CATEGORY_SCORE = 0.10
-MIN_TOTAL_CITY_SCORE = 0.16
+# A separate negative concept helps reject drawings that do not depict a city object.
+NEGATIVE_PROMPTS = [
+    "a digital line drawing of an unrelated everyday object, not used in a city",
+    "a computer keyboard or electronic device drawn on a plain white background",
+    "an abstract doodle with no recognizable urban object",
+]
+MIN_CITY_SCORE = 0.30
+MIN_SCORE_MARGIN = 0.035
 
 
 def read_labels(path=None):
-    """Return the app's supported urban categories."""
     return list(EXPECTED_CLASSES)
 
 
 def load_model(model_id: str = HUGGINGFACE_MODEL_ID):
     os.environ.setdefault("USE_TF", "0")
-    from transformers import AutoImageProcessor, AutoModelForImageClassification
+    import torch
+    from transformers import AutoModel, AutoProcessor
 
-    processor = AutoImageProcessor.from_pretrained(model_id)
-    model = AutoModelForImageClassification.from_pretrained(model_id)
+    # Keep CPU inference responsive on small Streamlit instances.
+    torch.set_num_threads(2)
+    processor = AutoProcessor.from_pretrained(model_id)
+    model = AutoModel.from_pretrained(model_id, low_cpu_mem_usage=True)
     model.eval()
     return processor, model
 
 
-def _canonicalize_sketch(crop_rgb: np.ndarray) -> Image.Image:
-    """Convert colored strokes to a centered monochrome sketch."""
+def _white_canvas_sketch(crop_rgb: np.ndarray) -> Image.Image:
+    """Normalize a digital drawing while retaining bright colored strokes."""
     rgb = np.asarray(crop_rgb[:, :, :3], dtype=np.uint8)
-    gray = Image.fromarray(rgb, mode="RGB").convert("L")
-    gray = gray.point(lambda pixel: 0 if pixel < 220 else 255, mode="L")
-    arr = np.asarray(gray)
-    ink = arr < 128
+    if rgb.size == 0:
+        raise ValueError("Leere Zeichnung.")
+
+    # Detect dark strokes and saturated colored strokes separately. This avoids
+    # losing bright yellow/green/red drawing-tool marks on white canvas.
+    max_channel = rgb.max(axis=2).astype(np.int16)
+    min_channel = rgb.min(axis=2).astype(np.int16)
+    saturation = max_channel - min_channel
+    luminance = (
+        0.299 * rgb[:, :, 0].astype(np.float32)
+        + 0.587 * rgb[:, :, 1].astype(np.float32)
+        + 0.114 * rgb[:, :, 2].astype(np.float32)
+    )
+    ink = (luminance < 242) | (saturation > 38)
     ys, xs = np.where(ink)
-    if len(xs):
-        x0, x1 = max(0, xs.min() - 3), min(arr.shape[1], xs.max() + 4)
-        y0, y1 = max(0, ys.min() - 3), min(arr.shape[0], ys.max() + 4)
-        arr = arr[y0:y1, x0:x1]
-    image = Image.fromarray(arr, mode="L")
-    image = ImageOps.pad(image, (224, 224), color=255, centering=(0.5, 0.5))
-    image = ImageOps.expand(image, border=16, fill=255).resize((224, 224))
-    return image.convert("RGB")
+    if len(xs) == 0:
+        raise ValueError("Auf dem weißen Zeichenhintergrund wurden keine Striche gefunden.")
+
+    x0, x1 = max(0, int(xs.min()) - 8), min(rgb.shape[1], int(xs.max()) + 9)
+    y0, y1 = max(0, int(ys.min()) - 8), min(rgb.shape[0], int(ys.max()) + 9)
+    cropped = rgb[y0:y1, x0:x1]
+
+    # Convert all visible strokes to consistent dark ink on white. Colored
+    # strokes are retained as ink, so traffic-light colors remain detectable.
+    crop_luma = (
+        0.299 * cropped[:, :, 0].astype(np.float32)
+        + 0.587 * cropped[:, :, 1].astype(np.float32)
+        + 0.114 * cropped[:, :, 2].astype(np.float32)
+    )
+    crop_sat = cropped.max(axis=2).astype(np.int16) - cropped.min(axis=2).astype(np.int16)
+    crop_ink = (crop_luma < 242) | (crop_sat > 38)
+    normalized = np.where(crop_ink, 0, 255).astype(np.uint8)
+
+    sketch = Image.fromarray(normalized, mode="L")
+    # Keep the whole drawing visible; do not stretch a tall/narrow sketch.
+    sketch = ImageOps.pad(
+        sketch,
+        (224, 224),
+        method=Image.Resampling.LANCZOS,
+        color=255,
+        centering=(0.5, 0.5),
+    )
+    return sketch.convert("RGB")
 
 
 def classify_crop(model, crop_rgb: np.ndarray, labels=None):
-    """Classify a sketch only into supported city categories."""
+    """Return one city category, or an explicit unknown result."""
     if crop_rgb.size == 0 or crop_rgb.shape[0] < 8 or crop_rgb.shape[1] < 8:
         raise ValueError("Der erkannte Ausschnitt ist zu klein.")
 
-    processor, network = model
-    image = _canonicalize_sketch(crop_rgb)
-    inputs = processor(images=image, return_tensors="pt")
-
     import torch
 
+    processor, network = model
+    image = _white_canvas_sketch(crop_rgb)
+    category_names = list(EXPECTED_CLASSES)
+    prompt_sets = [CATEGORY_PROMPTS[name] for name in category_names]
+    prompts = [prompt for prompt_set in prompt_sets for prompt in prompt_set] + NEGATIVE_PROMPTS
+
+    inputs = processor(
+        text=prompts,
+        images=[image],
+        padding="max_length",
+        return_tensors="pt",
+    )
+
     with torch.inference_mode():
-        logits = network(**inputs).logits[0]
-        probabilities = torch.softmax(logits, dim=-1)
+        outputs = network(**inputs)
+        # SigLIP uses independent image/text similarity logits, not softmax
+        # across classes. Sigmoid scores therefore remain comparable per prompt.
+        similarities = torch.sigmoid(outputs.logits_per_image[0]).cpu().numpy()
 
-    id2label = network.config.id2label
-    if probabilities.numel() != len(id2label):
-        raise ValueError("Das Hugging-Face-Modell liefert unerwartete Ausgaben.")
-    if not torch.isfinite(probabilities).all():
-        raise ValueError("Das Modell hat ungültige Konfidenzwerte geliefert.")
+    category_scores = {}
+    cursor = 0
+    for name, prompt_set in zip(category_names, prompt_sets):
+        scores = similarities[cursor : cursor + len(prompt_set)]
+        cursor += len(prompt_set)
+        category_scores[name] = float(np.mean(scores))
 
-    grouped: dict[str, float] = {}
-    for index, probability in enumerate(probabilities):
-        raw_name = str(id2label.get(index, id2label.get(str(index), "unknown"))).strip().lower()
-        city_category = CITY_CLASS_MAP.get(raw_name)
-        if city_category:
-            grouped[city_category] = grouped.get(city_category, 0.0) + float(probability.item())
+    negative_score = float(np.mean(similarities[cursor:]))
+    ranked = sorted(category_scores.items(), key=lambda item: item[1], reverse=True)
+    best_label, best_score = ranked[0]
+    second_score = ranked[1][1] if len(ranked) > 1 else 0.0
+    margin = best_score - max(second_score, negative_score)
 
-    ranked_city_categories = sorted(grouped.items(), key=lambda pair: pair[1], reverse=True)
-    total_city_score = sum(grouped.values())
+    raw_top = ranked[:5]
+    if best_score < MIN_CITY_SCORE or margin < MIN_SCORE_MARGIN:
+        return UNKNOWN_LABEL, best_score, category_scores, raw_top
 
-    if not ranked_city_categories:
-        return UNKNOWN_LABEL, 0.0, {}, []
-
-    label, confidence = ranked_city_categories[0]
-    if confidence < MIN_CITY_CATEGORY_SCORE or total_city_score < MIN_TOTAL_CITY_SCORE:
-        return UNKNOWN_LABEL, confidence, dict(ranked_city_categories), ranked_city_categories[:5]
-
-    # The detail view also shows only city-relevant categories, never unrelated labels.
-    return label, confidence, dict(ranked_city_categories), ranked_city_categories[:5]
+    return best_label, best_score, category_scores, raw_top
