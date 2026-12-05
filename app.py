@@ -699,7 +699,7 @@ if st.session_state.get("project_creation_dialog_open"):
         
         
         @st.cache_resource(show_spinner="Hugging-Face-Modell wird geladen …")
-        def cached_model():
+        def cached_siglip2_model():
             return load_model()
         
         # Slide 1: photo selection
@@ -815,7 +815,7 @@ if st.session_state.get("project_creation_dialog_open"):
         
         try:
             labels=read_labels(None)
-            model=cached_model()
+            model=cached_siglip2_model()
         except Exception as exc:
             st.error(f"Die Hugging-Face-KI kann nicht geladen werden: {exc}")
             st.stop()
