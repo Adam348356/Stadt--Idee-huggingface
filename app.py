@@ -21,6 +21,7 @@ import streamlit_drawable_canvas as drawable_canvas
 from classifier import EXPECTED_CLASSES, classify_crop, load_model, read_labels
 from image_processing import (
     annotate_regions,
+    apply_eraser_paths,
     composite_canvas,
     find_drawings,
     prepare_for_canvas,
@@ -1095,6 +1096,11 @@ if st.session_state.get("project_creation_dialog_open"):
             if restore_ready and canvas_result.image_data is not None:
                 canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
                 try:
+                    # Apply serialized eraser paths to the pixel layer as well;
+                    # this keeps classification and region detection aligned
+                    # even when the canvas component returns a pre-eraser image.
+                    drawing_state = st.session_state.get("wizard_drawing_latest") or {}
+                    canvas_rgba = apply_eraser_paths(canvas_rgba, drawing_state)
                     composite=composite_canvas(original_array,canvas_rgba)
                     boxes=find_drawings(original_array,composite)
                     st.session_state["wizard_canvas_rgba"]=canvas_rgba
