@@ -1030,7 +1030,11 @@ if st.session_state.get("project_creation_dialog_open"):
                                     st.session_state["wizard_drawing_latest"] = erased_drawing
                                     st.session_state["wizard_drawing_restore_target"] = json.dumps(erased_drawing, sort_keys=True)
                                     st.session_state["wizard_drawing_restore_acknowledged"] = False
-                                    st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
+                                    # Keep the same component key. Changing it
+                                    # remounts the canvas as a first load, where
+                                    # drawable-canvas intentionally sends no PNG.
+                                    # Updating initial_drawing on the existing
+                                    # instance triggers a fresh rendered PNG.
                                     st.rerun()
                     if restore_target is not None:
                         target_data = json.loads(restore_target)
