@@ -988,16 +988,30 @@ if st.session_state.get("project_creation_dialog_open"):
                     incoming_objects = incoming.get("objects", []) if isinstance(incoming, dict) else []
                     if restore_target is not None:
                         target_data = json.loads(restore_target)
-                        target_count = len(target_data.get("objects", []))
+                        target_objects = list(target_data.get("objects", []))
+                        target_count = len(target_objects)
                         if incoming_key == restore_target:
                             st.session_state["wizard_drawing_restore_acknowledged"] = True
                             st.session_state["wizard_drawing_latest"] = incoming
                             restore_ready = True
                         elif restore_acknowledged and len(incoming_objects) > target_count:
-                            # A new drawing action after the restored snapshot.
-                            st.session_state.pop("wizard_drawing_restore_target", None)
-                            st.session_state.pop("wizard_drawing_restore_acknowledged", None)
-                            st.session_state["wizard_drawing_latest"] = incoming
+                            # Ignore delayed reports that still contain the object just
+                            # undone. Preserve the restored objects and accept only new ones.
+                            removed_key = st.session_state.get("wizard_drawing_removed_object")
+                            additions = incoming_objects[target_count:]
+                            fresh_additions = [
+                                obj for obj in additions
+                                if json.dumps(obj, sort_keys=True) != removed_key
+                            ]
+                            if fresh_additions:
+                                merged = dict(incoming)
+                                merged["objects"] = target_objects + fresh_additions
+                                st.session_state.pop("wizard_drawing_restore_target", None)
+                                st.session_state.pop("wizard_drawing_restore_acknowledged", None)
+                                st.session_state.pop("wizard_drawing_removed_object", None)
+                                st.session_state["wizard_drawing_latest"] = merged
+                            else:
+                                st.session_state["wizard_drawing_latest"] = target_data
                     else:
                         st.session_state["wizard_drawing_latest"] = incoming
             with toolbar_col:
@@ -1017,12 +1031,16 @@ if st.session_state.get("project_creation_dialog_open"):
                     # payload is transiently empty or older than the saved drawing.
                     live_data = canvas_result.json_data if isinstance(canvas_result.json_data, dict) else None
                     saved_data = st.session_state.get("wizard_drawing_latest")
-                    candidates = [d for d in (live_data, saved_data) if isinstance(d, dict)]
-                    drawing_data = max(candidates, key=lambda d: len(d.get("objects", []))) if candidates else {"version":"4.4.0","objects":[]}
+                    if st.session_state.get("wizard_drawing_restore_target") and not st.session_state.get("wizard_drawing_restore_acknowledged", False):
+                        drawing_data = saved_data if isinstance(saved_data, dict) else {"version":"4.4.0","objects":[]}
+                    else:
+                        candidates = [d for d in (live_data, saved_data) if isinstance(d, dict)]
+                        drawing_data = max(candidates, key=lambda d: len(d.get("objects", []))) if candidates else {"version":"4.4.0","objects":[]}
                     drawing_data = json.loads(json.dumps(drawing_data))
                     drawing_objects = list(drawing_data.get("objects", []))
                     if drawing_objects:
-                        drawing_objects.pop()
+                        removed_object = drawing_objects.pop()
+                        st.session_state["wizard_drawing_removed_object"] = json.dumps(removed_object, sort_keys=True)
                         drawing_data["objects"] = drawing_objects
                         restored_key = json.dumps(drawing_data, sort_keys=True)
                         st.session_state["wizard_drawing_initial"] = drawing_data
@@ -1193,7 +1211,7 @@ if st.session_state.get("project_creation_dialog_open"):
                             st.success("Dein Vorschlag wurde gespeichert! Du kannst direkt ein weiteres Projekt erstellen.")
                             # Reset wizard data and bump uploader widget keys for a fresh project.
                             st.session_state["wizard_reset_n"] = st.session_state.get("wizard_reset_n", 0) + 1
-                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial", "wizard_drawing_latest", "wizard_drawing_restore_target", "wizard_drawing_restore_acknowledged"):
+                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial", "wizard_drawing_latest", "wizard_drawing_restore_target", "wizard_drawing_restore_acknowledged", "wizard_drawing_removed_object"):
                                 st.session_state.pop(state_key, None)
                             st.session_state["editor_slide"] = 1
                             st.rerun()
