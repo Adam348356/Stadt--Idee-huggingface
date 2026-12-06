@@ -1110,8 +1110,27 @@ if st.session_state.get("project_creation_dialog_open"):
             back_col,next_col=st.columns(2)
             if back_col.button("Zurück zum Foto",use_container_width=True): move_slide(1)
             if next_col.button("Weiter zu den Details",use_container_width=True):
-                if not st.session_state.get("wizard_boxes"): st.error("Bitte zeichne mindestens eine Ergänzung ein.")
-                else: move_slide(3)
+                # Freeze exactly the canvas state visible at the moment the user
+                # continues. Do not rely on a snapshot created by an earlier rerun.
+                if canvas_result.image_data is None:
+                    st.error("Die aktuelle Zeichenfläche konnte nicht übernommen werden.")
+                else:
+                    try:
+                        final_canvas_rgba = np.asarray(canvas_result.image_data, dtype=np.uint8).copy()
+                        final_drawing = st.session_state.get("wizard_drawing_latest") or {}
+                        final_canvas_rgba = apply_eraser_paths(final_canvas_rgba, final_drawing)
+                        final_composite = composite_canvas(original_array, final_canvas_rgba)
+                        final_boxes = find_drawings(original_array, final_composite)
+                        if not final_boxes:
+                            st.error("Bitte zeichne mindestens eine sichtbare Ergänzung ein.")
+                        else:
+                            st.session_state["wizard_canvas_rgba"] = final_canvas_rgba
+                            st.session_state["wizard_composite"] = final_composite
+                            st.session_state["wizard_boxes"] = final_boxes
+                            st.session_state["wizard_drawing_final"] = final_drawing
+                            move_slide(3)
+                    except (ValueError, cv2.error) as exc:
+                        st.error(f"Zeichnung konnte nicht übernommen werden: {exc}")
             st.stop()
         
         # Slide 3: project details
