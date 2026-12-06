@@ -982,11 +982,6 @@ if st.session_state.get("project_creation_dialog_open"):
                 restore_target = st.session_state.get("wizard_drawing_restore_target")
                 restore_acknowledged = st.session_state.get("wizard_drawing_restore_acknowledged", False)
                 restore_ready = restore_target is None
-                history = st.session_state.get("wizard_drawing_history")
-                if history is None:
-                    initial_state = st.session_state.get("wizard_drawing_latest") or {"version":"4.4.0","objects":[]}
-                    history = [initial_state]
-                    st.session_state["wizard_drawing_history"] = history
                 if canvas_result.json_data is not None:
                     incoming = canvas_result.json_data
                     incoming_key = json.dumps(incoming, sort_keys=True)
@@ -995,26 +990,16 @@ if st.session_state.get("project_creation_dialog_open"):
                         target_data = json.loads(restore_target)
                         target_count = len(target_data.get("objects", []))
                         if incoming_key == restore_target:
-                            # Keep the restored initial_drawing prop and lock in place.
-                            # The canvas can emit delayed stale payloads after this ack.
                             st.session_state["wizard_drawing_restore_acknowledged"] = True
                             st.session_state["wizard_drawing_latest"] = incoming
                             restore_ready = True
                         elif restore_acknowledged and len(incoming_objects) > target_count:
-                            # A new user-drawn object has arrived; normal history resumes.
+                            # A new drawing action after the restored snapshot.
                             st.session_state.pop("wizard_drawing_restore_target", None)
                             st.session_state.pop("wizard_drawing_restore_acknowledged", None)
                             st.session_state["wizard_drawing_latest"] = incoming
-                            history = st.session_state.get("wizard_drawing_history", [])
-                            if not history or json.dumps(history[-1], sort_keys=True) != incoming_key:
-                                history.append(incoming)
-                                st.session_state["wizard_drawing_history"] = history[-100:]
                     else:
                         st.session_state["wizard_drawing_latest"] = incoming
-                        history = st.session_state.get("wizard_drawing_history", [])
-                        if not history or json.dumps(history[-1], sort_keys=True) != incoming_key:
-                            history.append(incoming)
-                            st.session_state["wizard_drawing_history"] = history[-100:]
             with toolbar_col:
                 st.markdown("#### Werkzeuge")
                 for tool_name in tool_map:
@@ -1027,21 +1012,24 @@ if st.session_state.get("project_creation_dialog_open"):
                 color=st.color_picker("Farbe","#e53935",key="new_editor_color")
                 st.caption("Tipp: Mit „Rückgängig“ entfernst du den zuletzt gezeichneten Strich oder die letzte Form.")
                 if st.button("↶  Rückgängig",key="new_editor_eraser",use_container_width=True):
-                    # Undo uses complete canvas snapshots, not Fabric object counts:
-                    # multiple visible strokes can be represented in a single object.
-                    drawing_data = st.session_state.get("wizard_drawing_latest") or canvas_result.json_data or {"version":"4.4.0","objects":[]}
-                    history = list(st.session_state.get("wizard_drawing_history") or [])
-                    current_key = json.dumps(drawing_data, sort_keys=True)
-                    if not history or json.dumps(history[-1], sort_keys=True) != current_key:
-                        history.append(drawing_data)
-                    if len(history) > 1:
-                        history.pop()
-                        restored = history[-1]
-                        st.session_state["wizard_drawing_history"] = history
-                        st.session_state["wizard_drawing_initial"] = restored
-                        st.session_state["wizard_drawing_latest"] = restored
-                        st.session_state["wizard_drawing_restore_target"] = json.dumps(restored, sort_keys=True)
+                    # Remove exactly one Fabric object (one completed stroke or shape).
+                    # Prefer the live component payload, but keep the saved state if that
+                    # payload is transiently empty or older than the saved drawing.
+                    live_data = canvas_result.json_data if isinstance(canvas_result.json_data, dict) else None
+                    saved_data = st.session_state.get("wizard_drawing_latest")
+                    candidates = [d for d in (live_data, saved_data) if isinstance(d, dict)]
+                    drawing_data = max(candidates, key=lambda d: len(d.get("objects", []))) if candidates else {"version":"4.4.0","objects":[]}
+                    drawing_data = json.loads(json.dumps(drawing_data))
+                    drawing_objects = list(drawing_data.get("objects", []))
+                    if drawing_objects:
+                        drawing_objects.pop()
+                        drawing_data["objects"] = drawing_objects
+                        restored_key = json.dumps(drawing_data, sort_keys=True)
+                        st.session_state["wizard_drawing_initial"] = drawing_data
+                        st.session_state["wizard_drawing_latest"] = drawing_data
+                        st.session_state["wizard_drawing_restore_target"] = restored_key
                         st.session_state["wizard_drawing_restore_acknowledged"] = False
+                        st.session_state.pop("wizard_drawing_history", None)
                         st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                         st.rerun()
                     else:
@@ -1051,7 +1039,7 @@ if st.session_state.get("project_creation_dialog_open"):
                     st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
                     st.session_state["wizard_drawing_restore_target"] = json.dumps({"version":"4.4.0","objects":[]}, sort_keys=True)
                     st.session_state["wizard_drawing_restore_acknowledged"] = False
-                    st.session_state["wizard_drawing_history"] = [{"version":"4.4.0","objects":[]}]
+                    st.session_state.pop("wizard_drawing_history", None)
                     st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                     st.rerun()
             if restore_ready and canvas_result.image_data is not None:
@@ -1205,7 +1193,7 @@ if st.session_state.get("project_creation_dialog_open"):
                             st.success("Dein Vorschlag wurde gespeichert! Du kannst direkt ein weiteres Projekt erstellen.")
                             # Reset wizard data and bump uploader widget keys for a fresh project.
                             st.session_state["wizard_reset_n"] = st.session_state.get("wizard_reset_n", 0) + 1
-                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial", "wizard_drawing_latest", "wizard_drawing_history", "wizard_drawing_restore_target", "wizard_drawing_restore_acknowledged"):
+                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial", "wizard_drawing_latest", "wizard_drawing_restore_target", "wizard_drawing_restore_acknowledged"):
                                 st.session_state.pop(state_key, None)
                             st.session_state["editor_slide"] = 1
                             st.rerun()
