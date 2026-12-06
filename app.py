@@ -966,7 +966,7 @@ if st.session_state.get("project_creation_dialog_open"):
             render_editor_step("02", "Deine Idee einzeichnen", "Markiere die Ergänzungen direkt im Foto. Wähle dein Werkzeug rechts neben der Zeichenfläche.")
             tool_map={"Stift":"freedraw","Marker":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle"}
             tool_icons={"Stift":"✏️","Marker":"🖍️","Linie":"／","Rechteck":"▭","Kreis":"◯"}
-            if "new_editor_tool" not in st.session_state:
+            if st.session_state.get("new_editor_tool") not in tool_map:
                 st.session_state["new_editor_tool"]="Stift"
             canvas_col, toolbar_col = st.columns([4.2,1.15], gap="medium")
             tool=st.session_state.get("new_editor_tool","Stift")
