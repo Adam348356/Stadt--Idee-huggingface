@@ -965,8 +965,8 @@ if st.session_state.get("project_creation_dialog_open"):
         # Slide 3: drawing
         if slide == 2:
             render_editor_step("02", "Deine Idee einzeichnen", "Markiere die Ergänzungen direkt im Foto. Wähle dein Werkzeug rechts neben der Zeichenfläche.")
-            tool_map={"Stift":"freedraw","Marker":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle"}
-            tool_icons={"Stift":"✏️","Marker":"🖍️","Linie":"／","Rechteck":"▭","Kreis":"◯"}
+            tool_map={"Stift":"freedraw","Marker":"freedraw","Radierer":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle"}
+            tool_icons={"Stift":"✏️","Marker":"🖍️","Radierer":"🧽","Linie":"／","Rechteck":"▭","Kreis":"◯"}
             if st.session_state.get("new_editor_tool") not in tool_map:
                 st.session_state["new_editor_tool"]="Stift"
             canvas_col, toolbar_col = st.columns([4.2,1.15], gap="medium")
@@ -986,6 +986,29 @@ if st.session_state.get("project_creation_dialog_open"):
                     incoming = canvas_result.json_data
                     incoming_key = json.dumps(incoming, sort_keys=True)
                     incoming_objects = incoming.get("objects", []) if isinstance(incoming, dict) else []
+                    if tool == "Radierer" and incoming_objects:
+                        previous = st.session_state.get("wizard_drawing_latest")
+                        previous_objects = previous.get("objects", []) if isinstance(previous, dict) else []
+                        # Free-draw creates a normal Fabric Path. Mark only the newly
+                        # created path as destination-out: the drawable canvas keeps
+                        # the photo on a separate background canvas, so erased overlay
+                        # pixels reveal the untouched original photo underneath.
+                        if len(incoming_objects) > len(previous_objects):
+                            eraser_path = dict(incoming_objects[-1])
+                            if eraser_path.get("type", "").lower() == "path" and eraser_path.get("globalCompositeOperation") != "destination-out":
+                                erased_drawing = dict(incoming)
+                                erased_objects = list(incoming_objects)
+                                eraser_path["globalCompositeOperation"] = "destination-out"
+                                eraser_path["selectable"] = False
+                                eraser_path["evented"] = False
+                                erased_objects[-1] = eraser_path
+                                erased_drawing["objects"] = erased_objects
+                                st.session_state["wizard_drawing_initial"] = erased_drawing
+                                st.session_state["wizard_drawing_latest"] = erased_drawing
+                                st.session_state["wizard_drawing_restore_target"] = json.dumps(erased_drawing, sort_keys=True)
+                                st.session_state["wizard_drawing_restore_acknowledged"] = False
+                                st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
+                                st.rerun()
                     if restore_target is not None:
                         target_data = json.loads(restore_target)
                         target_objects = list(target_data.get("objects", []))
@@ -1028,9 +1051,12 @@ if st.session_state.get("project_creation_dialog_open"):
                         st.session_state["new_editor_tool"] = tool_name
                         st.rerun()
                 st.divider()
-                stroke=st.slider("Strichbreite",2,40,8,key="new_editor_stroke")
-                color=st.color_picker("Farbe","#e53935",key="new_editor_color")
-                st.caption("Tipp: Mit „Rückgängig“ entfernst du den zuletzt gezeichneten Strich oder die letzte Form.")
+                stroke=st.slider("Radierergröße" if tool == "Radierer" else "Strichbreite",2,40,8,key="new_editor_stroke")
+                if tool == "Radierer":
+                    st.caption("Ziehe über gemalte Stellen. Der Radierer gibt dort das Originalfoto frei.")
+                else:
+                    color=st.color_picker("Farbe","#e53935",key="new_editor_color")
+                    st.caption("Tipp: Mit „Rückgängig“ entfernst du den zuletzt gezeichneten Strich oder die letzte Form.")
                 if st.button("↶  Rückgängig",key="new_editor_eraser",use_container_width=True):
                     # Remove exactly one Fabric object (one completed stroke or shape).
                     # Prefer the live component payload, but keep the saved state if that
