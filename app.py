@@ -1031,7 +1031,7 @@ if st.session_state.get("project_creation_dialog_open"):
                     # payload is transiently empty or older than the saved drawing.
                     live_data = canvas_result.json_data if isinstance(canvas_result.json_data, dict) else None
                     saved_data = st.session_state.get("wizard_drawing_latest")
-                    if st.session_state.get("wizard_drawing_restore_target") and not st.session_state.get("wizard_drawing_restore_acknowledged", False):
+                    if st.session_state.get("wizard_drawing_restore_target"):
                         drawing_data = saved_data if isinstance(saved_data, dict) else {"version":"4.4.0","objects":[]}
                     else:
                         candidates = [d for d in (live_data, saved_data) if isinstance(d, dict)]
@@ -1057,6 +1057,7 @@ if st.session_state.get("project_creation_dialog_open"):
                     st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
                     st.session_state["wizard_drawing_restore_target"] = json.dumps({"version":"4.4.0","objects":[]}, sort_keys=True)
                     st.session_state["wizard_drawing_restore_acknowledged"] = False
+                    st.session_state.pop("wizard_drawing_removed_object", None)
                     st.session_state.pop("wizard_drawing_history", None)
                     st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                     st.rerun()
