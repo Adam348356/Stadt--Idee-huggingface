@@ -973,13 +973,14 @@ if st.session_state.get("project_creation_dialog_open"):
             tool=st.session_state.get("new_editor_tool","Stift")
             canvas_key=sha256(uploaded).hexdigest()[:16]
             drawing_key=f"city_canvas_{canvas_key}_{st.session_state.get('new_editor_reset_n',0)}"
-            pending_drawing=st.session_state.pop("wizard_drawing_initial", None)
+            pending_drawing=st.session_state.get("wizard_drawing_initial")
             canvas_color = st.session_state.get("new_editor_color","#e53935")
             if tool == "Marker":
                 canvas_color = f"rgba({int(canvas_color[1:3],16)},{int(canvas_color[3:5],16)},{int(canvas_color[5:7],16)},0.38)"
             with canvas_col:
                 canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=st.session_state.get("new_editor_stroke",8),stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
                 restore_target = st.session_state.get("wizard_drawing_restore_target")
+                restore_acknowledged = st.session_state.get("wizard_drawing_restore_acknowledged", False)
                 restore_ready = restore_target is None
                 history = st.session_state.get("wizard_drawing_history")
                 if history is None:
@@ -989,13 +990,25 @@ if st.session_state.get("project_creation_dialog_open"):
                 if canvas_result.json_data is not None:
                     incoming = canvas_result.json_data
                     incoming_key = json.dumps(incoming, sort_keys=True)
+                    incoming_objects = incoming.get("objects", []) if isinstance(incoming, dict) else []
                     if restore_target is not None:
-                        # Wait until the remounted canvas confirms the exact restored
-                        # snapshot; object counts alone cannot distinguish old payloads.
+                        target_data = json.loads(restore_target)
+                        target_count = len(target_data.get("objects", []))
                         if incoming_key == restore_target:
-                            st.session_state.pop("wizard_drawing_restore_target", None)
+                            # Keep the restored initial_drawing prop and lock in place.
+                            # The canvas can emit delayed stale payloads after this ack.
+                            st.session_state["wizard_drawing_restore_acknowledged"] = True
                             st.session_state["wizard_drawing_latest"] = incoming
                             restore_ready = True
+                        elif restore_acknowledged and len(incoming_objects) > target_count:
+                            # A new user-drawn object has arrived; normal history resumes.
+                            st.session_state.pop("wizard_drawing_restore_target", None)
+                            st.session_state.pop("wizard_drawing_restore_acknowledged", None)
+                            st.session_state["wizard_drawing_latest"] = incoming
+                            history = st.session_state.get("wizard_drawing_history", [])
+                            if not history or json.dumps(history[-1], sort_keys=True) != incoming_key:
+                                history.append(incoming)
+                                st.session_state["wizard_drawing_history"] = history[-100:]
                     else:
                         st.session_state["wizard_drawing_latest"] = incoming
                         history = st.session_state.get("wizard_drawing_history", [])
@@ -1028,6 +1041,7 @@ if st.session_state.get("project_creation_dialog_open"):
                         st.session_state["wizard_drawing_initial"] = restored
                         st.session_state["wizard_drawing_latest"] = restored
                         st.session_state["wizard_drawing_restore_target"] = json.dumps(restored, sort_keys=True)
+                        st.session_state["wizard_drawing_restore_acknowledged"] = False
                         st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                         st.rerun()
                     else:
@@ -1036,6 +1050,7 @@ if st.session_state.get("project_creation_dialog_open"):
                     st.session_state["wizard_drawing_initial"] = {"version":"4.4.0","objects":[]}
                     st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
                     st.session_state["wizard_drawing_restore_target"] = json.dumps({"version":"4.4.0","objects":[]}, sort_keys=True)
+                    st.session_state["wizard_drawing_restore_acknowledged"] = False
                     st.session_state["wizard_drawing_history"] = [{"version":"4.4.0","objects":[]}]
                     st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                     st.rerun()
@@ -1190,7 +1205,7 @@ if st.session_state.get("project_creation_dialog_open"):
                             st.success("Dein Vorschlag wurde gespeichert! Du kannst direkt ein weiteres Projekt erstellen.")
                             # Reset wizard data and bump uploader widget keys for a fresh project.
                             st.session_state["wizard_reset_n"] = st.session_state.get("wizard_reset_n", 0) + 1
-                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial", "wizard_drawing_latest", "wizard_drawing_history", "wizard_drawing_restore_target"):
+                            for state_key in ("wizard_upload_bytes", "wizard_upload_name", "wizard_canvas_rgba", "wizard_composite", "wizard_boxes", "wizard_location", "wizard_date", "wizard_drawing_initial", "wizard_drawing_latest", "wizard_drawing_history", "wizard_drawing_restore_target", "wizard_drawing_restore_acknowledged"):
                                 st.session_state.pop(state_key, None)
                             st.session_state["editor_slide"] = 1
                             st.rerun()
