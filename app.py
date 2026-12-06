@@ -1112,11 +1112,17 @@ if st.session_state.get("project_creation_dialog_open"):
             if next_col.button("Weiter zu den Details",use_container_width=True):
                 # Freeze exactly the canvas state visible at the moment the user
                 # continues. Do not rely on a snapshot created by an earlier rerun.
-                if canvas_result.image_data is None:
-                    st.error("Die aktuelle Zeichenfläche konnte nicht übernommen werden.")
-                else:
-                    try:
-                        final_canvas_rgba = np.asarray(canvas_result.image_data, dtype=np.uint8).copy()
+                try:
+                    # Streamlit may return image_data=None on the button-triggered
+                    # rerun. Reuse the most recent rendered canvas snapshot in that
+                    # case, which is refreshed on every canvas update above.
+                    current_image_data = canvas_result.image_data
+                    if current_image_data is None:
+                        current_image_data = st.session_state.get("wizard_canvas_rgba")
+                    if current_image_data is None:
+                        st.error("Die Zeichenfläche ist noch nicht bereit. Bitte warte kurz und klicke erneut auf Weiter.")
+                    else:
+                        final_canvas_rgba = np.asarray(current_image_data, dtype=np.uint8).copy()
                         final_drawing = st.session_state.get("wizard_drawing_latest") or {}
                         final_canvas_rgba = apply_eraser_paths(final_canvas_rgba, final_drawing)
                         final_composite = composite_canvas(original_array, final_canvas_rgba)
@@ -1129,8 +1135,8 @@ if st.session_state.get("project_creation_dialog_open"):
                             st.session_state["wizard_boxes"] = final_boxes
                             st.session_state["wizard_drawing_final"] = final_drawing
                             move_slide(3)
-                    except (ValueError, cv2.error) as exc:
-                        st.error(f"Zeichnung konnte nicht übernommen werden: {exc}")
+                except (ValueError, cv2.error, TypeError) as exc:
+                    st.error(f"Zeichnung konnte nicht übernommen werden: {exc}")
             st.stop()
         
         # Slide 3: project details
