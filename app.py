@@ -1013,7 +1013,13 @@ if st.session_state.get("project_creation_dialog_open"):
                             else:
                                 st.session_state["wizard_drawing_latest"] = target_data
                     else:
-                        st.session_state["wizard_drawing_latest"] = incoming
+                        # Do not let delayed/empty component responses overwrite a
+                        # newer drawing snapshot. Explicit undo/clear actions handle
+                        # intentional object removal themselves.
+                        saved = st.session_state.get("wizard_drawing_latest")
+                        saved_objects = saved.get("objects", []) if isinstance(saved, dict) else []
+                        if len(incoming_objects) >= len(saved_objects):
+                            st.session_state["wizard_drawing_latest"] = incoming
             with toolbar_col:
                 st.markdown("#### Werkzeuge")
                 for tool_name in tool_map:
