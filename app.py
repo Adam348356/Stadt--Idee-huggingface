@@ -1002,12 +1002,17 @@ if st.session_state.get("project_creation_dialog_open"):
                             # Only accept a genuinely appended path when every older
                             # object matches. This prevents an existing last stroke
                             # from being mistaken for the new eraser gesture.
+                            # Fabric.js can normalize existing objects when it reloads
+                            # destination-out paths. Comparing full JSON here makes every
+                            # subsequent eraser gesture look invalid. A real new gesture is
+                            # appended as one additional path; keep all prior objects intact.
                             prefix_matches = (
-                                len(incoming_objects) > len(previous_objects)
+                                len(incoming_objects) == len(previous_objects) + 1
                                 and all(
-                                    json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
-                                    for a, b in zip(incoming_objects[:len(previous_objects)], previous_objects)
+                                    isinstance(obj, dict) for obj in incoming_objects[:len(previous_objects)]
                                 )
+                                and isinstance(incoming_objects[-1], dict)
+                                and incoming_objects[-1].get("type", "").lower() == "path"
                             )
                             if prefix_matches:
                                 eraser_path = dict(incoming_objects[-1])
