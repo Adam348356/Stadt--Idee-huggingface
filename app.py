@@ -990,7 +990,7 @@ if st.session_state.get("project_creation_dialog_open"):
                     incoming = canvas_result.json_data
                     incoming_key = json.dumps(incoming, sort_keys=True)
                     incoming_objects = incoming.get("objects", []) if isinstance(incoming, dict) else []
-                    if tool == "Radierer" and incoming_objects:
+                    if tool == "Radierer":
                         previous = st.session_state.get("wizard_drawing_latest")
                         previous_objects = previous.get("objects", []) if isinstance(previous, dict) else []
                         # Switching tools causes a rerun with the already-existing
