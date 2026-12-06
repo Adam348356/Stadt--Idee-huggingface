@@ -993,27 +993,39 @@ if st.session_state.get("project_creation_dialog_open"):
                     if tool == "Radierer" and incoming_objects:
                         previous = st.session_state.get("wizard_drawing_latest")
                         previous_objects = previous.get("objects", []) if isinstance(previous, dict) else []
-                        # Free-draw creates a normal Fabric Path. Mark only the newly
-                        # created path as destination-out: the drawable canvas keeps
-                        # the photo on a separate background canvas, so erased overlay
-                        # pixels reveal the untouched original photo underneath.
-                        if len(incoming_objects) > len(previous_objects):
-                            eraser_path = dict(incoming_objects[-1])
-                            if eraser_path.get("type", "").lower() == "path" and eraser_path.get("globalCompositeOperation") != "destination-out":
-                                erased_drawing = dict(incoming)
-                                erased_objects = list(incoming_objects)
-                                eraser_path["stroke"] = "#000000"
-                                eraser_path["globalCompositeOperation"] = "destination-out"
-                                eraser_path["selectable"] = False
-                                eraser_path["evented"] = False
-                                erased_objects[-1] = eraser_path
-                                erased_drawing["objects"] = erased_objects
-                                st.session_state["wizard_drawing_initial"] = erased_drawing
-                                st.session_state["wizard_drawing_latest"] = erased_drawing
-                                st.session_state["wizard_drawing_restore_target"] = json.dumps(erased_drawing, sort_keys=True)
-                                st.session_state["wizard_drawing_restore_acknowledged"] = False
-                                st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
-                                st.rerun()
+                        # Switching tools causes a rerun with the already-existing
+                        # paths. Ignore that first payload; it is not an eraser stroke.
+                        if st.session_state.pop("wizard_eraser_arming", False):
+                            if len(incoming_objects) >= len(previous_objects):
+                                st.session_state["wizard_drawing_latest"] = incoming
+                        else:
+                            # Only accept a genuinely appended path when every older
+                            # object matches. This prevents an existing last stroke
+                            # from being mistaken for the new eraser gesture.
+                            prefix_matches = (
+                                len(incoming_objects) > len(previous_objects)
+                                and all(
+                                    json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+                                    for a, b in zip(incoming_objects[:len(previous_objects)], previous_objects)
+                                )
+                            )
+                            if prefix_matches:
+                                eraser_path = dict(incoming_objects[-1])
+                                if eraser_path.get("type", "").lower() == "path" and eraser_path.get("globalCompositeOperation") != "destination-out":
+                                    erased_drawing = dict(incoming)
+                                    erased_objects = list(incoming_objects)
+                                    eraser_path["stroke"] = "#000000"
+                                    eraser_path["globalCompositeOperation"] = "destination-out"
+                                    eraser_path["selectable"] = False
+                                    eraser_path["evented"] = False
+                                    erased_objects[-1] = eraser_path
+                                    erased_drawing["objects"] = erased_objects
+                                    st.session_state["wizard_drawing_initial"] = erased_drawing
+                                    st.session_state["wizard_drawing_latest"] = erased_drawing
+                                    st.session_state["wizard_drawing_restore_target"] = json.dumps(erased_drawing, sort_keys=True)
+                                    st.session_state["wizard_drawing_restore_acknowledged"] = False
+                                    st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
+                                    st.rerun()
                     if restore_target is not None:
                         target_data = json.loads(restore_target)
                         target_objects = list(target_data.get("objects", []))
@@ -1053,7 +1065,12 @@ if st.session_state.get("project_creation_dialog_open"):
                 for tool_name in tool_map:
                     selected = st.session_state.get("new_editor_tool","Stift") == tool_name
                     if st.button(f"{tool_icons[tool_name]}  {tool_name}", key=f"tool_pick_{tool_name}", use_container_width=True, type="primary" if selected else "secondary"):
+                        previous_tool = st.session_state.get("new_editor_tool", "Stift")
                         st.session_state["new_editor_tool"] = tool_name
+                        if tool_name == "Radierer" and previous_tool != "Radierer":
+                            st.session_state["wizard_eraser_arming"] = True
+                        elif tool_name != "Radierer":
+                            st.session_state.pop("wizard_eraser_arming", None)
                         st.rerun()
                 st.divider()
                 stroke=st.slider("Radierergröße" if tool == "Radierer" else "Strichbreite",2,40,8,key="new_editor_stroke")
@@ -1061,34 +1078,9 @@ if st.session_state.get("project_creation_dialog_open"):
                     st.caption("Ziehe über gemalte Stellen. Der Radierer gibt dort das Originalfoto frei.")
                 else:
                     color=st.color_picker("Farbe","#e53935",key="new_editor_color")
-                    st.caption("Tipp: Mit „Rückgängig“ entfernst du den zuletzt gezeichneten Strich oder die letzte Form.")
-                if st.button("↶  Rückgängig",key="new_editor_eraser",use_container_width=True):
-                    # Remove exactly one Fabric object (one completed stroke or shape).
-                    # Prefer the live component payload, but keep the saved state if that
-                    # payload is transiently empty or older than the saved drawing.
-                    live_data = canvas_result.json_data if isinstance(canvas_result.json_data, dict) else None
-                    saved_data = st.session_state.get("wizard_drawing_latest")
-                    if st.session_state.get("wizard_drawing_restore_target"):
-                        drawing_data = saved_data if isinstance(saved_data, dict) else {"version":"4.4.0","objects":[]}
-                    else:
-                        candidates = [d for d in (live_data, saved_data) if isinstance(d, dict)]
-                        drawing_data = max(candidates, key=lambda d: len(d.get("objects", []))) if candidates else {"version":"4.4.0","objects":[]}
-                    drawing_data = json.loads(json.dumps(drawing_data))
-                    drawing_objects = list(drawing_data.get("objects", []))
-                    if drawing_objects:
-                        removed_object = drawing_objects.pop()
-                        st.session_state["wizard_drawing_removed_object"] = json.dumps(removed_object, sort_keys=True)
-                        drawing_data["objects"] = drawing_objects
-                        restored_key = json.dumps(drawing_data, sort_keys=True)
-                        st.session_state["wizard_drawing_initial"] = drawing_data
-                        st.session_state["wizard_drawing_latest"] = drawing_data
-                        st.session_state["wizard_drawing_restore_target"] = restored_key
-                        st.session_state["wizard_drawing_restore_acknowledged"] = False
-                        st.session_state.pop("wizard_drawing_history", None)
-                        st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
-                        st.rerun()
-                    else:
-                        st.info("Es gibt noch nichts zum Rückgängigmachen.")
+                    st.caption("Ziehe über gemalte Stellen. Der Radierer gibt dort das Originalfoto frei.")
+                else:
+                    color=st.color_picker("Farbe","#e53935",key="new_editor_color")
                 if st.button("⌫  Alles löschen",key="new_editor_reset",use_container_width=True):
                     st.session_state["wizard_drawing_initial"] = {"version":"4.4.0","objects":[]}
                     st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
