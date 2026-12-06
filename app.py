@@ -977,6 +977,10 @@ if st.session_state.get("project_creation_dialog_open"):
             canvas_color = st.session_state.get("new_editor_color","#e53935")
             if tool == "Marker":
                 canvas_color = f"rgba({int(canvas_color[1:3],16)},{int(canvas_color[3:5],16)},{int(canvas_color[5:7],16)},0.38)"
+            elif tool == "Radierer":
+                # Keep the temporary stroke almost invisible; it becomes a
+                # fully opaque destination-out path as soon as it is sent.
+                canvas_color = "rgba(0,0,0,0.02)"
             with canvas_col:
                 canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=st.session_state.get("new_editor_stroke",8),stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
                 restore_target = st.session_state.get("wizard_drawing_restore_target")
@@ -998,6 +1002,7 @@ if st.session_state.get("project_creation_dialog_open"):
                             if eraser_path.get("type", "").lower() == "path" and eraser_path.get("globalCompositeOperation") != "destination-out":
                                 erased_drawing = dict(incoming)
                                 erased_objects = list(incoming_objects)
+                                eraser_path["stroke"] = "#000000"
                                 eraser_path["globalCompositeOperation"] = "destination-out"
                                 eraser_path["selectable"] = False
                                 eraser_path["evented"] = False
