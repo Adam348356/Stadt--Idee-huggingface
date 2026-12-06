@@ -69,7 +69,25 @@ def apply_eraser_paths(canvas_rgba: np.ndarray, drawing: dict | None) -> np.ndar
     result = canvas_rgba.copy()
     height, width = result.shape[:2]
     for obj in drawing.get("objects", []):
-        if not isinstance(obj, dict) or obj.get("globalCompositeOperation") != "destination-out":
+        if not isinstance(obj, dict):
+            continue
+        # The canvas component can omit globalCompositeOperation when it
+        # serializes a freshly drawn eraser gesture. Our eraser tool uses a
+        # distinctive near-transparent stroke (alpha 0.02), so recognize that
+        # signature too and apply it as a pixel mask before detection.
+        composite_mode = str(obj.get("globalCompositeOperation", "")).lower()
+        stroke = str(obj.get("stroke", "")).lower().replace(" ", "")
+        low_alpha_eraser = False
+        if stroke.startswith("rgba(") and stroke.endswith(")"):
+            try:
+                low_alpha_eraser = float(stroke[:-1].rsplit(",", 1)[1]) <= 0.05
+            except (TypeError, ValueError):
+                low_alpha_eraser = False
+        try:
+            low_alpha_eraser = low_alpha_eraser or float(obj.get("opacity", 1)) <= 0.05
+        except (TypeError, ValueError):
+            pass
+        if composite_mode != "destination-out" and not low_alpha_eraser:
             continue
         commands = obj.get("path") or []
         if not commands:
