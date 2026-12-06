@@ -1103,11 +1103,9 @@ if st.session_state.get("project_creation_dialog_open"):
             if restore_ready and canvas_result.image_data is not None:
                 canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
                 try:
-                    # Apply serialized eraser paths to the pixel layer as well;
-                    # this keeps classification and region detection aligned
-                    # even when the canvas component returns a pre-eraser image.
-                    drawing_state = st.session_state.get("wizard_drawing_latest") or {}
-                    canvas_rgba = apply_eraser_paths(canvas_rgba, drawing_state)
+                    # image_data is the PNG rendered by Fabric.js itself.
+                    # It already includes destination-out eraser compositing, so
+                    # use these exact visible pixels as the sole source of truth.
                     composite=composite_canvas(original_array,canvas_rgba)
                     boxes=find_drawings(original_array,composite)
                     st.session_state["wizard_canvas_rgba"]=canvas_rgba
@@ -1130,7 +1128,8 @@ if st.session_state.get("project_creation_dialog_open"):
                     else:
                         final_canvas_rgba = np.asarray(current_image_data, dtype=np.uint8).copy()
                         final_drawing = st.session_state.get("wizard_drawing_latest") or {}
-                        final_canvas_rgba = apply_eraser_paths(final_canvas_rgba, final_drawing)
+                        # Do not approximate eraser geometry in Python. This
+                        # buffer is Fabric's actual rendered canvas at Continue.
                         final_composite = composite_canvas(original_array, final_canvas_rgba)
                         final_boxes = find_drawings(original_array, final_composite)
                         if not final_boxes:
