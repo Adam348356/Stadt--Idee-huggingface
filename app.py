@@ -978,13 +978,21 @@ if st.session_state.get("project_creation_dialog_open"):
                 canvas_color = f"rgba({int(canvas_color[1:3],16)},{int(canvas_color[3:5],16)},{int(canvas_color[5:7],16)},0.38)"
             with canvas_col:
                 canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=st.session_state.get("new_editor_stroke",8),stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
+                restore_expected = st.session_state.get("wizard_drawing_restore_expected")
+                restore_ready = restore_expected is None
                 if canvas_result.json_data is not None:
                     incoming = canvas_result.json_data
                     incoming_objects = incoming.get("objects", []) if isinstance(incoming, dict) else []
                     saved = st.session_state.get("wizard_drawing_latest") or {"version":"4.4.0","objects":[]}
                     saved_objects = saved.get("objects", []) if isinstance(saved, dict) else []
-                    # Keep the last complete drawing if the component briefly reports an empty/stale payload.
-                    if len(incoming_objects) >= len(saved_objects) or not saved_objects:
+                    if restore_expected is not None:
+                        # During an undo/remount, ignore stale component payloads until
+                        # the canvas reports exactly the restored number of objects.
+                        restore_ready = len(incoming_objects) == restore_expected
+                        if restore_ready:
+                            st.session_state["wizard_drawing_latest"] = incoming
+                            st.session_state.pop("wizard_drawing_restore_expected", None)
+                    elif len(incoming_objects) >= len(saved_objects):
                         st.session_state["wizard_drawing_latest"] = incoming
             with toolbar_col:
                 st.markdown("#### Werkzeuge")
@@ -1010,6 +1018,7 @@ if st.session_state.get("project_creation_dialog_open"):
                         drawing_data["objects"] = drawing_objects
                         st.session_state["wizard_drawing_initial"] = drawing_data
                         st.session_state["wizard_drawing_latest"] = drawing_data
+                        st.session_state["wizard_drawing_restore_expected"] = len(drawing_objects)
                         st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                         st.rerun()
                     else:
@@ -1017,9 +1026,10 @@ if st.session_state.get("project_creation_dialog_open"):
                 if st.button("⌫  Alles löschen",key="new_editor_reset",use_container_width=True):
                     st.session_state["wizard_drawing_initial"] = {"version":"4.4.0","objects":[]}
                     st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
+                    st.session_state["wizard_drawing_restore_expected"] = 0
                     st.session_state["new_editor_reset_n"] = st.session_state.get("new_editor_reset_n",0)+1
                     st.rerun()
-            if canvas_result.image_data is not None:
+            if restore_ready and canvas_result.image_data is not None:
                 canvas_rgba=np.asarray(canvas_result.image_data,dtype=np.uint8)
                 try:
                     composite=composite_canvas(original_array,canvas_rgba)
