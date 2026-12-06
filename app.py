@@ -964,8 +964,8 @@ if st.session_state.get("project_creation_dialog_open"):
         # Slide 3: drawing
         if slide == 2:
             render_editor_step("02", "Deine Idee einzeichnen", "Markiere die Ergänzungen direkt im Foto. Wähle dein Werkzeug rechts neben der Zeichenfläche.")
-            tool_map={"Stift":"freedraw","Marker":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle","Auswählen":"transform"}
-            tool_icons={"Stift":"✏️","Marker":"🖍️","Linie":"／","Rechteck":"▭","Kreis":"◯","Auswählen":"↔"}
+            tool_map={"Stift":"freedraw","Marker":"freedraw","Linie":"line","Rechteck":"rect","Kreis":"circle"}
+            tool_icons={"Stift":"✏️","Marker":"🖍️","Linie":"／","Rechteck":"▭","Kreis":"◯"}
             if "new_editor_tool" not in st.session_state:
                 st.session_state["new_editor_tool"]="Stift"
             canvas_col, toolbar_col = st.columns([4.2,1.15], gap="medium")
@@ -979,7 +979,13 @@ if st.session_state.get("project_creation_dialog_open"):
             with canvas_col:
                 canvas_result=photo_canvas(background_image=canvas_image,fill_color="rgba(0,0,0,0)",stroke_width=st.session_state.get("new_editor_stroke",8),stroke_color=canvas_color,update_streamlit=True,height=canvas_height,width=canvas_width,drawing_mode=tool_map[tool],key=drawing_key,initial_drawing=pending_drawing)
                 if canvas_result.json_data is not None:
-                    st.session_state["wizard_drawing_latest"] = canvas_result.json_data
+                    incoming = canvas_result.json_data
+                    incoming_objects = incoming.get("objects", []) if isinstance(incoming, dict) else []
+                    saved = st.session_state.get("wizard_drawing_latest") or {"version":"4.4.0","objects":[]}
+                    saved_objects = saved.get("objects", []) if isinstance(saved, dict) else []
+                    # Keep the last complete drawing if the component briefly reports an empty/stale payload.
+                    if len(incoming_objects) >= len(saved_objects) or not saved_objects:
+                        st.session_state["wizard_drawing_latest"] = incoming
             with toolbar_col:
                 st.markdown("#### Werkzeuge")
                 for tool_name in tool_map:
@@ -992,7 +998,11 @@ if st.session_state.get("project_creation_dialog_open"):
                 color=st.color_picker("Farbe","#e53935",key="new_editor_color")
                 st.caption("Tipp: Mit „Rückgängig“ entfernst du den zuletzt gezeichneten Strich oder die letzte Form.")
                 if st.button("↶  Rückgängig",key="new_editor_eraser",use_container_width=True):
-                    drawing_data = canvas_result.json_data if canvas_result.json_data is not None else st.session_state.get("wizard_drawing_latest")
+                    # Prefer the last complete saved canvas state; a transient empty component
+                    # payload must never erase all previously drawn objects.
+                    drawing_data = st.session_state.get("wizard_drawing_latest")
+                    if not isinstance(drawing_data, dict):
+                        drawing_data = canvas_result.json_data
                     drawing_data = dict(drawing_data or {"version":"4.4.0","objects":[]})
                     drawing_objects = list(drawing_data.get("objects", []))
                     if drawing_objects:
