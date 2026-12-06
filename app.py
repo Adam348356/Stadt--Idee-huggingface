@@ -1036,7 +1036,14 @@ if st.session_state.get("project_creation_dialog_open"):
                         target_data = json.loads(restore_target)
                         target_objects = list(target_data.get("objects", []))
                         target_count = len(target_objects)
-                        if incoming_key == restore_target:
+                        # Fabric normalizes serialized object properties when
+                        # loading initial_drawing (for example default origins,
+                        # path offsets and background fields). Comparing the whole
+                        # JSON string can therefore fail forever even though the
+                        # restored canvas is already visible. The object count is
+                        # stable here: our eraser replaces no object and appends
+                        # exactly one destination-out path.
+                        if len(incoming_objects) >= target_count:
                             st.session_state["wizard_drawing_restore_acknowledged"] = True
                             st.session_state["wizard_drawing_latest"] = incoming
                             restore_ready = True
@@ -1113,14 +1120,13 @@ if st.session_state.get("project_creation_dialog_open"):
                 # Freeze exactly the canvas state visible at the moment the user
                 # continues. Do not rely on a snapshot created by an earlier rerun.
                 try:
-                    # Streamlit may return image_data=None on the button-triggered
-                    # rerun. Reuse the most recent rendered canvas snapshot in that
-                    # case, which is refreshed on every canvas update above.
-                    current_image_data = canvas_result.image_data
+                    # Never fall back to a snapshot from before the latest eraser
+                    # restore. That would resurrect strokes which are no longer
+                    # visible. The component must have acknowledged the current
+                    # drawing JSON and supplied its matching rendered PNG.
+                    current_image_data = canvas_result.image_data if restore_ready else None
                     if current_image_data is None:
-                        current_image_data = st.session_state.get("wizard_canvas_rgba")
-                    if current_image_data is None:
-                        st.error("Die Zeichenfläche ist noch nicht bereit. Bitte warte kurz und klicke erneut auf Weiter.")
+                        st.error("Die aktuelle Zeichenfläche wird noch synchronisiert. Bitte warte kurz und klicke erneut auf Weiter.")
                     else:
                         final_canvas_rgba = np.asarray(current_image_data, dtype=np.uint8).copy()
                         final_drawing = st.session_state.get("wizard_drawing_latest") or {}
