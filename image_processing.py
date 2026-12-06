@@ -99,8 +99,15 @@ def apply_eraser_paths(canvas_rgba: np.ndarray, drawing: dict | None) -> np.ndar
         offset = obj.get("pathOffset") or {}
         offset_x = float(offset.get("x", obj_width / 2))
         offset_y = float(offset.get("y", obj_height / 2))
-        center_x = float(obj.get("left", 0)) + obj_width / 2
-        center_y = float(obj.get("top", 0)) + obj_height / 2
+        # Fabric's serialized left/top coordinates depend on the object's
+        # originX/originY. Convert them to the true object center before
+        # mapping path-local coordinates back onto the canvas.
+        origin_x = str(obj.get("originX", "left")).lower()
+        origin_y = str(obj.get("originY", "top")).lower()
+        origin_x_fraction = {"left": 0.0, "center": 0.5, "right": 1.0}.get(origin_x, 0.0)
+        origin_y_fraction = {"top": 0.0, "center": 0.5, "bottom": 1.0}.get(origin_y, 0.0)
+        center_x = float(obj.get("left", 0)) + (0.5 - origin_x_fraction) * obj_width
+        center_y = float(obj.get("top", 0)) + (0.5 - origin_y_fraction) * obj_height
         angle = np.deg2rad(float(obj.get("angle", 0) or 0))
         cos_a, sin_a = float(np.cos(angle)), float(np.sin(angle))
 
@@ -143,10 +150,16 @@ def apply_eraser_paths(canvas_rgba: np.ndarray, drawing: dict | None) -> np.ndar
             continue
         mask = np.zeros((height, width), dtype=np.uint8)
         thickness = max(1, int(round(float(obj.get("strokeWidth", 8) or 8) * max(abs(scale_x), abs(scale_y)))))
+        radius = max(1, thickness // 2)
         if len(points) == 1:
-            cv2.circle(mask, points[0], max(1, thickness // 2), 255, -1)
+            cv2.circle(mask, points[0], radius, 255, -1, cv2.LINE_AA)
         else:
-            cv2.polylines(mask, [np.asarray(points, dtype=np.int32)], False, 255, thickness, cv2.LINE_AA)
+            point_array = np.asarray(points, dtype=np.int32)
+            cv2.polylines(mask, [point_array], False, 255, thickness, cv2.LINE_AA)
+            # Round caps and joins match the free-draw eraser brush and avoid
+            # leaving tiny un-erased gaps between sampled curve segments.
+            for px, py in points:
+                cv2.circle(mask, (px, py), radius, 255, -1, cv2.LINE_AA)
         result[mask > 0, 3] = 0
         result[mask > 0, :3] = 0
     return result
