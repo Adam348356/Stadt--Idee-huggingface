@@ -986,12 +986,13 @@ if st.session_state.get("project_creation_dialog_open"):
                     saved = st.session_state.get("wizard_drawing_latest") or {"version":"4.4.0","objects":[]}
                     saved_objects = saved.get("objects", []) if isinstance(saved, dict) else []
                     if restore_expected is not None:
-                        # During an undo/remount, ignore stale component payloads until
-                        # the canvas reports exactly the restored number of objects.
-                        restore_ready = len(incoming_objects) == restore_expected
-                        if restore_ready:
+                        # Keep the restored snapshot authoritative. The remounted canvas
+                        # may briefly report its old/empty state; only a genuinely new
+                        # object (count above the restored count) ends the restore guard.
+                        if len(incoming_objects) > restore_expected:
                             st.session_state["wizard_drawing_latest"] = incoming
                             st.session_state.pop("wizard_drawing_restore_expected", None)
+                            restore_ready = True
                     elif len(incoming_objects) >= len(saved_objects):
                         st.session_state["wizard_drawing_latest"] = incoming
             with toolbar_col:
