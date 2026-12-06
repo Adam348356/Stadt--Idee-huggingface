@@ -1078,9 +1078,6 @@ if st.session_state.get("project_creation_dialog_open"):
                     st.caption("Ziehe über gemalte Stellen. Der Radierer gibt dort das Originalfoto frei.")
                 else:
                     color=st.color_picker("Farbe","#e53935",key="new_editor_color")
-                    st.caption("Ziehe über gemalte Stellen. Der Radierer gibt dort das Originalfoto frei.")
-                else:
-                    color=st.color_picker("Farbe","#e53935",key="new_editor_color")
                 if st.button("⌫  Alles löschen",key="new_editor_reset",use_container_width=True):
                     st.session_state["wizard_drawing_initial"] = {"version":"4.4.0","objects":[]}
                     st.session_state["wizard_drawing_latest"] = {"version":"4.4.0","objects":[]}
