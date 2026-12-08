@@ -1303,3 +1303,7 @@ if st.session_state.get("project_creation_dialog_open"):
         if back_col.button("Zurück zum Zeichnen",use_container_width=True): move_slide(3)
         
     project_creation_dialog()
+
+# Transparenzhinweis zur Entwicklung und KI-Nutzung
+st.divider()
+st.caption("Entwicklung: Diese App wurde mit Unterstützung künstlicher Intelligenz (KI) entwickelt. Die Bilderkennung nutzt OpenAI CLIP ViT-Base-Patch32 (openai/clip-vit-base-patch32) über Hugging Face.")
