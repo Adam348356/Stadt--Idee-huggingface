@@ -42,6 +42,7 @@ from project_store import (
     load_projects,
     save_project,
     toggle_like,
+    validate_project_city,
 )
 from ui_theme import apply_app_theme, render_brand_header, render_editor_page_header, render_editor_step, render_page_header, render_projects_section_heading
 
@@ -293,7 +294,12 @@ def show_project_details(project: dict, voter_id: str) -> None:
         like_label = "Gefällt mir nicht mehr" if project["liked_by_viewer"] else "Gefällt mir"
         cols=st.columns([1,1])
         if cols[0].button(f'{like_label} · {project["like_count"]}',key=f"detail_like_{project_id}",use_container_width=True):
-            toggle_like(project_id,voter_id,PROJECTS_DB); st.rerun()
+            try:
+                toggle_like(project_id,voter_id,PROJECTS_DB,city=st.session_state.get("account_city", ""))
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
         cols[1].button("Weiter: Standort",key=f"detail_next_1_{project_id}",use_container_width=True,on_click=lambda: st.session_state.update(detail_slider_step=2))
         st.stop()
 
@@ -1167,11 +1173,16 @@ if st.session_state.get("project_creation_dialog_open"):
                     if not location_to_save:
                         st.error("Bitte gib einen Ortsnamen ein.")
                     else:
-                        # Copy widget values into non-widget keys before switching slides.
-                        st.session_state["wizard_location"] = location_to_save
-                        st.session_state["wizard_date"] = st.session_state.get("wizard_date_input", datetime.now().date())
-                        st.session_state["editor_slide"] = 4
-                        st.rerun()
+                        try:
+                            validate_project_city(location_to_save, st.session_state.get("account_city", ""))
+                        except ValueError as exc:
+                            st.error(str(exc))
+                        else:
+                            # Only continue when the address resolves to the city saved at registration.
+                            st.session_state["wizard_location"] = location_to_save
+                            st.session_state["wizard_date"] = st.session_state.get("wizard_date_input", datetime.now().date())
+                            st.session_state["editor_slide"] = 4
+                            st.rerun()
             st.stop()
         
         location_name = str(st.session_state.get("wizard_location") or st.session_state.get("wizard_location_input") or "").strip()
