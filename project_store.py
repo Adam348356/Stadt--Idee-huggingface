@@ -156,6 +156,39 @@ def describe_project(counts: dict[str, int]) -> tuple[str, str]:
     return title, " ".join(description_parts)
 
 
+def _normalize_city(value: str) -> str:
+    return " ".join(str(value or "").casefold().replace("ß", "ss").split())
+
+
+def validate_project_city(location: str, account_city: str) -> None:
+    """Reject project locations that cannot be verified inside the user's registered city."""
+    clean_location = str(location or "").strip()
+    clean_city = str(account_city or "").strip()
+    if not clean_location or not clean_city:
+        raise ValueError("Bitte gib einen Ort und deine registrierte Stadt an.")
+    try:
+        from geopy.geocoders import Nominatim
+        result = Nominatim(user_agent="meine_stadt_meine_idee").geocode(
+            clean_location, addressdetails=True, exactly_one=True, timeout=10
+        )
+    except Exception as exc:
+        raise ValueError("Der Ort konnte gerade nicht überprüft werden. Bitte versuche es erneut.") from exc
+    if not result:
+        raise ValueError("Der angegebene Ort wurde nicht gefunden. Bitte prüfe die Adresse.")
+    address = (result.raw or {}).get("address", {})
+    city_values = [
+        address.get(key) for key in ("city", "town", "village", "municipality", "borough")
+        if address.get(key)
+    ]
+    resolved_cities = {_normalize_city(value) for value in city_values}
+    expected = _normalize_city(clean_city)
+    if expected not in resolved_cities:
+        actual = city_values[0] if city_values else ""
+        if actual:
+            raise ValueError(f"Dieses Projekt liegt in {actual}, dein Konto ist aber auf {clean_city} eingestellt. Du kannst nur Projekte aus deiner eigenen Stadt einreichen.")
+        raise ValueError("Die Stadt des angegebenen Ortes konnte nicht eindeutig überprüft werden. Bitte gib eine genauere Adresse mit Stadt an.")
+
+
 def save_project(
     title: str,
     description: str,
@@ -175,6 +208,7 @@ def save_project(
     clean_city = city.strip()[:100]
     if not clean_title or not clean_description:
         raise ValueError("Titel und Beschreibung dürfen nicht leer sein.")
+    validate_project_city(clean_location, clean_city)
 
     project_id = uuid4().hex
     serializable_items = [
@@ -283,7 +317,7 @@ def load_project(project_id: str, database: Path = PROJECTS_DB) -> dict | None:
     return None
 
 
-def toggle_like(project_id: str, voter_id: str, database: Path = PROJECTS_DB) -> bool:
+def toggle_like(project_id: str, voter_id: str, database: Path = PROJECTS_DB, city: str = "") -> bool:
     """Toggle one like per persistent browser identity; return the new state."""
     if not voter_id.strip():
         raise ValueError("Für ein Like fehlt die Besucherkennung.")
@@ -297,6 +331,9 @@ def toggle_like(project_id: str, voter_id: str, database: Path = PROJECTS_DB) ->
         ).fetchone()
         if exists is None:
             raise ValueError("Dieses Projekt wurde nicht gefunden.")
+        project_city = connection.execute("SELECT city FROM projects WHERE id = ?", (project_id,)).fetchone()["city"]
+        if not city.strip() or _normalize_city(project_city) != _normalize_city(city):
+            raise ValueError("Du kannst nur Projekte aus deiner eigenen Stadt liken.")
         liked = connection.execute(
             "SELECT 1 FROM project_likes WHERE project_id = ? AND voter_id = ?",
             (project_id, voter_id),
