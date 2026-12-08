@@ -495,8 +495,12 @@ if selected_page == "Profil":
                 st.html("<div class='profile-attribute-label'>WOHNSTADT</div>")
                 st.markdown(f"<div class='profile-attribute-value'>{escape(city)}</div>", unsafe_allow_html=True)
             st.caption("Dein Profil ist der Ausgangspunkt für deine Ideen in der Stadt.")
-            st.markdown("#### Über die App")
-            st.info("Diese App wurde mit Unterstützung künstlicher Intelligenz (KI) entwickelt.\n\n**KI-Modell:** OpenAI CLIP ViT-Base-Patch32 (`openai/clip-vit-base-patch32`), bereitgestellt über Hugging Face.")
+            with st.container(border=True):
+                st.markdown("**ⓘ Über die App & KI-Transparenz**")
+                st.caption("Diese Anwendung wurde mit Unterstützung künstlicher Intelligenz (KI) entwickelt.")
+                st.markdown("**Verwendetes KI-Modell:** OpenAI CLIP ViT-Base-Patch32")
+                st.code("openai/clip-vit-base-patch32", language="text")
+                st.caption("Das Modell wird über Hugging Face geladen und vergleicht die Zeichnungen mit den vorgesehenen Stadtkategorien.")
     st.stop()
 
 if selected_page == "Stadtkarte":
