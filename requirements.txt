@@ -7,6 +7,7 @@ ftfy>=6.1,<7
 accelerate>=1.2,<2
 safetensors>=0.4.5
 numpy>=1.26,<2
+pyarrow==19.0.1
 Pillow>=10.0
 opencv-python-headless>=4.9,<4.12
 rich>=10.14.0,<14
